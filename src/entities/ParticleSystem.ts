@@ -216,6 +216,52 @@ export class ParticleSystem {
     }
   }
 
+  /** Launches a multi-ring festive firework burst (Victory screen & level clears). */
+  public emitFirework(x: number, y: number): void {
+    const palettes = [
+      ['#ffffff', '#fef08a', '#fbbf24', '#f97316'],
+      ['#ffffff', '#fecdd3', '#fb7185', '#e11d48'],
+      ['#ffffff', '#e0f2fe', '#38bdf8', '#14b8a6'],
+      ['#ffffff', '#f5d0fe', '#c084fc', '#fde047'],
+    ];
+    const pal = palettes[Math.floor(Math.random() * palettes.length)];
+    this.emitShockwave(x, y, pal[2], 92);
+    const rays = 30;
+    for (let i = 0; i < rays; i++) {
+      const ang = (i / rays) * Math.PI * 2 + (Math.random() - 0.5) * 0.08;
+      const spd = 120 + Math.random() * 145;
+      this.sparks.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 30,
+        life: 0,
+        maxLife: 0.65 + Math.random() * 0.45,
+        size: 2.3 + Math.random() * 2.1,
+        color: pal[i % pal.length],
+      });
+    }
+    for (let i = 0; i < 16; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 45 + Math.random() * 110;
+      this.confetti.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 45,
+        rot: Math.random() * Math.PI * 2,
+        rotSpeed: (Math.random() - 0.5) * 14,
+        w: 6,
+        h: 3.5,
+        life: 0,
+        maxLife: 1.5 + Math.random() * 0.8,
+        color: pal[i % pal.length],
+        flipPhase: Math.random() * Math.PI * 2,
+        shape: 'diamond',
+      });
+    }
+  }
+
   /** Emits an expanding shockwave ring right at a string snap/cut point. */
   public emitShockwave(x: number, y: number, color = '#fde047', maxRadius = 86): void {
     this.shockwaves.push({

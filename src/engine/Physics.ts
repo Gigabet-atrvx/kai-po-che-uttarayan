@@ -266,11 +266,7 @@ export function intersectSegments(
   return null;
 }
 
-/**
- * Finds the highest-priority intersection between two kite string polylines.
- * Skips the bottom `skipBaseSegments` near rooftop anchors to prevent unfair cuts
- * right at the flyer's hands.
- */
+/** Finds the highest-priority intersection between two kite strings using AABB pruning. */
 export function findStringIntersection(
   polyA: Vec2[],
   polyB: Vec2[],

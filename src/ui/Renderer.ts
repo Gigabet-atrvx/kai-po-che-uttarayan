@@ -53,8 +53,9 @@ export interface RenderState {
   height: number;
   rooftopY: number;
   time: number;
-  /** Continuous time-of-day stage: 0 Morning, 1 Afternoon, 2 Sunset, 3 Night Uttarayan. */
+  /** Continuous time-of-day stage: 0 Morning, 1 Afternoon, 2 Sunset, 3 Night, 4 Crimson-Gold Finale. */
   dayProgress: number;
+  bossWarningTimer: number;
   wind: WindState;
   player: Kite | null;
   rivals: Kite[];
@@ -82,20 +83,22 @@ function mixRgb(a: [number, number, number], b: [number, number, number], t: num
   return `rgb(${r}, ${g}, ${bl})`;
 }
 
-/** Smoothly interpolates across 4 Time-of-Day RGB keyframes (Morning -> Afternoon -> Sunset -> Night). */
+/** Smoothly interpolates across 4 or 5 Time-of-Day RGB keyframes (Morning -> Afternoon -> Sunset -> Night -> Crimson-Gold Finale). */
 function mixTimeColor(
   keys: readonly [
     [number, number, number],
     [number, number, number],
     [number, number, number],
     [number, number, number],
+    [number, number, number]?,
   ],
   dayProgress: number
 ): string {
-  const p = clamp(dayProgress, 0, 3);
+  const p = clamp(dayProgress, 0, 4);
   if (p < 1) return mixRgb(keys[0], keys[1], p);
   if (p < 2) return mixRgb(keys[1], keys[2], p - 1);
-  return mixRgb(keys[2], keys[3], p - 2);
+  if (p < 3) return mixRgb(keys[2], keys[3], p - 2);
+  return mixRgb(keys[3], keys[4] ?? keys[3], p - 3);
 }
 
 function seededRand(seed: number): () => number {
@@ -361,12 +364,49 @@ export class Renderer {
     if (state.isPlaying && state.player && state.player.state === 'active' && state.player.tension > 80) {
       this.drawTensionVignette(ctx, width, height, state.player.tension, state.time);
     }
+
+    // Flashing crimson danger border when Raja Patang boss approaches!
+    if (state.bossWarningTimer > 0) {
+      this.drawBossWarningBorder(ctx, width, height, state.bossWarningTimer, state.time);
+    }
+  }
+
+  private drawBossWarningBorder(
+    ctx: CanvasRenderingContext2D,
+    width: number,
+    height: number,
+    timer: number,
+    time: number
+  ): void {
+    const fade = clamp(timer / 0.8, 0, 1);
+    const pulse = 0.5 + 0.5 * Math.sin(time * 22);
+    const alpha = (0.35 + 0.45 * pulse) * fade;
+
+    ctx.save();
+    // Pulsing crimson inset frame glow
+    const grad = ctx.createRadialGradient(
+      width * 0.5,
+      height * 0.5,
+      Math.min(width, height) * 0.25,
+      width * 0.5,
+      height * 0.5,
+      Math.max(width, height) * 0.68
+    );
+    grad.addColorStop(0, 'rgba(220, 38, 38, 0)');
+    grad.addColorStop(1, `rgba(185, 28, 28, ${alpha * 0.82})`);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, width, height);
+
+    ctx.strokeStyle = `rgba(255, 62, 78, ${alpha})`;
+    ctx.lineWidth = 10 + pulse * 6;
+    ctx.strokeRect(0, 0, width, height);
+    ctx.restore();
   }
 
   private drawSky(ctx: CanvasRenderingContext2D, state: RenderState): void {
     const { width, height, dayProgress, time } = state;
     const grad = ctx.createLinearGradient(0, 0, 0, height);
-    // 0: Bright Morning Sky | 1: Golden Afternoon | 2: Deep Orange Sunset | 3: Night Uttarayan
+    // 0: Bright Morning Sky | 1: Golden Afternoon | 2: Deep Orange Sunset | 3: Night Uttarayan | 4: Crimson-Gold Finale
     grad.addColorStop(
       0,
       mixTimeColor(
@@ -375,6 +415,7 @@ export class Renderer {
           [36, 98, 174],
           [44, 30, 82],
           [9, 13, 38],
+          [54, 10, 24],
         ],
         dayProgress
       )
@@ -387,6 +428,7 @@ export class Renderer {
           [116, 146, 198],
           [134, 52, 88],
           [20, 24, 62],
+          [124, 24, 42],
         ],
         dayProgress
       )
@@ -399,6 +441,7 @@ export class Renderer {
           [238, 184, 118],
           [218, 86, 54],
           [36, 30, 74],
+          [194, 56, 34],
         ],
         dayProgress
       )
@@ -411,6 +454,7 @@ export class Renderer {
           [252, 212, 130],
           [248, 142, 54],
           [56, 36, 78],
+          [244, 144, 36],
         ],
         dayProgress
       )
@@ -423,6 +467,7 @@ export class Renderer {
           [255, 232, 168],
           [255, 192, 92],
           [78, 42, 72],
+          [255, 214, 102],
         ],
         dayProgress
       )
@@ -449,13 +494,16 @@ export class Renderer {
   private drawSun(ctx: CanvasRenderingContext2D, state: RenderState): void {
     const { width, rooftopY, dayProgress, time } = state;
 
-    // 1. Sun arcs downward from bright Morning -> Golden Afternoon -> Deep Orange Sunset
-    const sunVis = clamp(1 - (dayProgress - 2.0) / 0.72, 0, 1);
+    // 1. Sun arcs downward from bright Morning -> Sunset, and returns fiery crimson-gold in Grand Finale!
+    const sunVis =
+      dayProgress > 3.25
+        ? clamp((dayProgress - 3.25) / 0.65, 0, 1)
+        : clamp(1 - (dayProgress - 2.0) / 0.72, 0, 1);
     if (sunVis > 0.01) {
-      const sunT = clamp(dayProgress / 2.4, 0, 1);
-      const sunX = lerp(width * 0.24, width * 0.56, sunT);
-      const sunY = lerp(rooftopY * 0.24, rooftopY * 0.98, Math.pow(sunT, 1.15));
-      const sunR = Math.min(width, rooftopY) * lerp(0.1, 0.145, sunT);
+      const sunT = dayProgress > 3.25 ? 0.92 : clamp(dayProgress / 2.4, 0, 1);
+      const sunX = dayProgress > 3.25 ? width * 0.5 : lerp(width * 0.24, width * 0.56, sunT);
+      const sunY = dayProgress > 3.25 ? rooftopY * 0.88 : lerp(rooftopY * 0.24, rooftopY * 0.98, Math.pow(sunT, 1.15));
+      const sunR = Math.min(width, rooftopY) * (dayProgress > 3.25 ? 0.175 : lerp(0.1, 0.145, sunT));
 
       ctx.save();
       ctx.globalAlpha = sunVis;
@@ -496,8 +544,8 @@ export class Renderer {
       ctx.restore();
     }
 
-    // 2. Luminous crescent moon rises gracefully during Night Uttarayan!
-    const moonVis = clamp((dayProgress - 2.1) / 0.72, 0, 1);
+    // 2. Luminous crescent moon rises gracefully during Night Uttarayan (fades for Finale)!
+    const moonVis = clamp((dayProgress - 2.1) / 0.72, 0, 1) * clamp(1 - (dayProgress - 3.15) / 0.5, 0, 1);
     if (moonVis > 0.01) {
       const moonX = width * 0.76;
       const moonY = lerp(rooftopY * 0.42, rooftopY * 0.22, moonVis);
@@ -1309,14 +1357,16 @@ export class Renderer {
       ctx.fill();
       ctx.stroke();
 
-      // Jewel accents on Raja Patang crown + floating 2-clash diamond HP pips
-      if (kite.kind === 'raja' && kite.state === 'active') {
-        ctx.fillStyle = kite.hp === 1 ? '#fb7185' : '#e11d48';
-        ctx.beginPath();
-        ctx.arc(0, topY - 14 * cw, 2.8, 0, Math.PI * 2);
-        ctx.fill();
+      // Jewel accents on Raja Patang crown + floating diamond HP pips for any multi-hit boss (Mini-Boss / Raja Patang)
+      if (kite.maxHp > 1 && kite.state === 'active') {
+        if (kite.kind === 'raja') {
+          ctx.fillStyle = kite.hp === 1 ? '#fb7185' : '#e11d48';
+          ctx.beginPath();
+          ctx.arc(0, topY - 14 * cw, 2.8, 0, Math.PI * 2);
+          ctx.fill();
+        }
 
-        const pipY = topY - 38;
+        const pipY = topY - (kite.kind === 'raja' ? 38 : 30);
         for (let p = 0; p < kite.maxHp; p++) {
           const px = (p - (kite.maxHp - 1) * 0.5) * 16;
           ctx.fillStyle = p < kite.hp ? '#fde047' : 'rgba(30, 15, 28, 0.65)';

@@ -1,13 +1,13 @@
 /**
- * Procedural Web Audio API synthesizer for Kai Po Che! — Uttarayan Physics Duel.
- * Produces zero-asset sound effects:
- *  - Continuous ambient rooftop wind whoosh modulated by wind speed
- *  - Manjha string tension creak & resonant hum while holding Kheench
- *  - Crackling spark scrape during Pench string clashes
- *  - Crisp elastic snap on string break
- *  - Celebratory Indian dhol double-beat & festive bell chime on cuts
- *  - Wing flutter & soft chirp when stunned by birds
- *  - Subtle firki click for UI controls
+ * Procedural Web Audio API synthesizer & Web Speech announcer for
+ * Kai Po Che! — Uttarayan Physics Duel.
+ * Features zero external audio files:
+ *  - Continuous ambient wind whoosh modulated by live wind speed
+ *  - Toggleable 8-step rhythmic Indian Dhol groove scaling with Cut Streak
+ *  - Manjha tension hum, creak pulses & crackling Pench friction scrapes
+ *  - Deep ominous war-horn + spoken warning ("Warning! Raja Patang approaches!")
+ *  - Crowd-cheer synth swell, brass/chime flourish & hyped "KAI PO CHE!" victory shout
+ *  - Level-complete cadence, firework pops, power-up chimes, bird flutter & UI clicks
  */
 
 const MUTE_STORAGE_KEY = 'kaipoche_muted_v1';
@@ -70,6 +70,7 @@ export class SoundManager {
     return this.dholEnabled;
   }
 
+  /** Toggles global audio mute (including Web Speech announcements) and persists preference. */
   public toggleMute(): boolean {
     this.muted = !this.muted;
     try {
@@ -78,11 +79,62 @@ export class SoundManager {
       // Ignore storage quota errors in restricted browsing modes.
     }
     this.applyMasterGain();
-    if (!this.muted) {
+    if (this.muted) {
+      this.cancelSpeech();
+    } else {
       this.unlock();
       this.playClick();
     }
     return this.muted;
+  }
+
+  /** Cancels any queued or active speechSynthesis voice line immediately. */
+  public cancelSpeech(): void {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore browser speech errors silently.
+      }
+    }
+  }
+
+  private pickVoice(preferDeep: boolean): SpeechSynthesisVoice | null {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
+    try {
+      const voices = window.speechSynthesis.getVoices();
+      const english = voices.filter((v) => v.lang.toLowerCase().startsWith('en'));
+      if (english.length === 0) return voices[0] ?? null;
+      if (preferDeep) {
+        return (
+          english.find((v) => /male|daniel|david|alex|rishi|fred|thomas|gordon/i.test(v.name)) ??
+          english[0]
+        );
+      }
+      return (
+        english.find((v) => /indian|en-in|rishi|veena|samantha|karen|google/i.test(`${v.name} ${v.lang}`)) ??
+        english[0]
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  private speakLine(text: string, opts: { pitch: number; rate: number; volume: number; deep: boolean }): void {
+    if (this.muted || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    try {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(text);
+      const voice = this.pickVoice(opts.deep);
+      if (voice) utter.voice = voice;
+      utter.lang = voice?.lang || 'en-IN';
+      utter.pitch = opts.pitch;
+      utter.rate = opts.rate;
+      utter.volume = opts.volume;
+      window.speechSynthesis.speak(utter);
+    } catch {
+      // Fail gracefully when synthesis is blocked or unsupported.
+    }
   }
 
   /** Lazily initializes and resumes the AudioContext on the first user gesture. */
@@ -359,27 +411,174 @@ export class SoundManager {
     });
   }
 
-  /** Dramatic royal dhol entrance roll when Raja Patang approaches! */
-  public playBossEntrance(): void {
+  /**
+   * Dramatic Raja Patang entrance: ominous deep war-horn drone, rolling dhol hits,
+   * and a deep voice announcement ("Warning! Raja Patang approaches!").
+   */
+  public playBossEntrance(speakWarning = true): void {
+    if (this.muted) return;
+    if (this.ctx && this.masterGain) {
+      const now = this.ctx.currentTime;
+
+      // 1. Deep ominous brass war-horn fifth drone (D2 + A2)
+      [73.42, 110.0].forEach((freq, idx) => {
+        const osc = this.ctx!.createOscillator();
+        osc.type = idx === 0 ? 'sawtooth' : 'triangle';
+        osc.frequency.setValueAtTime(freq * 0.94, now);
+        osc.frequency.linearRampToValueAtTime(freq, now + 0.22);
+        osc.frequency.setValueAtTime(freq, now + 1.05);
+        osc.frequency.exponentialRampToValueAtTime(freq * 0.88, now + 1.55);
+
+        const lp = this.ctx!.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(220, now);
+        lp.frequency.exponentialRampToValueAtTime(680, now + 0.38);
+        lp.frequency.exponentialRampToValueAtTime(240, now + 1.5);
+        lp.Q.value = 3.2;
+
+        const g = this.ctx!.createGain();
+        g.gain.setValueAtTime(0.001, now);
+        g.gain.linearRampToValueAtTime(idx === 0 ? 0.16 : 0.11, now + 0.24);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 1.58);
+
+        osc.connect(lp);
+        lp.connect(g);
+        g.connect(this.masterGain!);
+        osc.start(now);
+        osc.stop(now + 1.62);
+      });
+
+      // 2. Booming war-dhol entrance roll
+      const hits = [0, 0.16, 0.31, 0.45, 0.66];
+      hits.forEach((off, i) => {
+        const t = now + off;
+        const bass = this.ctx!.createOscillator();
+        bass.type = 'sine';
+        bass.frequency.setValueAtTime(i === hits.length - 1 ? 156 : 112 + i * 7, t);
+        bass.frequency.exponentialRampToValueAtTime(42, t + 0.28);
+        const bg = this.ctx!.createGain();
+        bg.gain.setValueAtTime(0.001, t);
+        bg.gain.linearRampToValueAtTime(i === hits.length - 1 ? 0.4 : 0.24, t + 0.008);
+        bg.gain.exponentialRampToValueAtTime(0.001, t + 0.31);
+        bass.connect(bg);
+        bg.connect(this.masterGain!);
+        bass.start(t);
+        bass.stop(t + 0.34);
+      });
+    }
+
+    if (speakWarning) {
+      this.speakLine('Warning! Raja Patang approaches!', {
+        pitch: 0.62,
+        rate: 0.84,
+        volume: 0.94,
+        deep: true,
+      });
+    }
+  }
+
+  /**
+   * Celebratory victory climax when Raja Patang is defeated:
+   * crowd-cheer synth swell, brass/dhol fanfare, and hyped "KAI PO CHE!" shout.
+   */
+  public playRajaDefeatedVictory(): void {
+    if (this.muted) return;
+    this.playComboFlourish(true);
+    this.playCrowdCheer();
+    this.speakLine('KAI PO CHE!', {
+      pitch: 1.24,
+      rate: 1.12,
+      volume: 1.0,
+      deep: false,
+    });
+  }
+
+  /** Synthesized rooftop crowd-cheer swell using layered formant-filtered pink noise. */
+  public playCrowdCheer(): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
+    const formants = [
+      { freq: 620, q: 2.2, gain: 0.24 },
+      { freq: 1240, q: 2.8, gain: 0.18 },
+      { freq: 2350, q: 3.4, gain: 0.11 },
+    ];
+
+    formants.forEach((f) => {
+      const src = this.ctx!.createBufferSource();
+      src.buffer = this.noiseBuffer!;
+      src.loop = true;
+
+      const bp = this.ctx!.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(f.freq * 0.88, now);
+      bp.frequency.exponentialRampToValueAtTime(f.freq * 1.12, now + 0.45);
+      bp.frequency.exponentialRampToValueAtTime(f.freq * 0.94, now + 1.85);
+      bp.Q.value = f.q;
+
+      const g = this.ctx!.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(f.gain, now + 0.34);
+      g.gain.setValueAtTime(f.gain * 0.85, now + 0.9);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 2.05);
+
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(this.masterGain!);
+      src.start(now, Math.random() * 0.9, 2.1);
+    });
+  }
+
+  /** Ascending festive celebration cadence when clearing a Campaign level. */
+  public playLevelComplete(): void {
     if (!this.ctx || !this.masterGain || this.muted) return;
     const now = this.ctx.currentTime;
-    const hits = [0, 0.14, 0.28, 0.42, 0.62];
-    hits.forEach((off, i) => {
-      const t = now + off;
-      const bass = this.ctx!.createOscillator();
-      bass.type = 'sine';
-      bass.frequency.setValueAtTime(i === hits.length - 1 ? 168 : 118 + i * 8, t);
-      bass.frequency.exponentialRampToValueAtTime(46, t + 0.24);
-      const bg = this.ctx!.createGain();
-      bg.gain.setValueAtTime(0.001, t);
-      bg.gain.linearRampToValueAtTime(i === hits.length - 1 ? 0.36 : 0.22, t + 0.008);
-      bg.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
-      bass.connect(bg);
-      bg.connect(this.masterGain!);
-      bass.start(t);
-      bass.stop(t + 0.3);
+    const notes = [523.25, 659.25, 783.99, 1046.5, 1318.5];
+    notes.forEach((freq, i) => {
+      const t = now + i * 0.085;
+      const osc = this.ctx!.createOscillator();
+      osc.type = i % 2 === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freq, t);
+      const g = this.ctx!.createGain();
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.15, t + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.62);
+      osc.connect(g);
+      g.connect(this.masterGain!);
+      osc.start(t);
+      osc.stop(t + 0.66);
     });
-    this.playComboFlourish(true);
+    this.playComboFlourish(false);
+  }
+
+  /** Soft aerial firework pop for the Victory screen fireworks showcase. */
+  public playFireworkPop(): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
+
+    const thump = this.ctx.createOscillator();
+    thump.type = 'sine';
+    thump.frequency.setValueAtTime(140 + Math.random() * 40, now);
+    thump.frequency.exponentialRampToValueAtTime(42, now + 0.16);
+    const tg = this.ctx.createGain();
+    tg.gain.setValueAtTime(0.16, now);
+    tg.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    thump.connect(tg);
+    tg.connect(this.masterGain);
+    thump.start(now);
+    thump.stop(now + 0.2);
+
+    const crackle = this.ctx.createBufferSource();
+    crackle.buffer = this.noiseBuffer;
+    const hp = this.ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.setValueAtTime(1400, now);
+    const cg = this.ctx.createGain();
+    cg.gain.setValueAtTime(0.12, now);
+    cg.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    crackle.connect(hp);
+    hp.connect(cg);
+    cg.connect(this.masterGain);
+    crackle.start(now, Math.random(), 0.3);
   }
 
   private playTensionCreak(tensionRatio: number): void {

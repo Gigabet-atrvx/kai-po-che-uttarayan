@@ -204,6 +204,53 @@ body {
   margin-top: 2px;
 }
 
+.mode-selector {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.mode-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 9px 12px;
+  border-radius: 14px;
+  background: rgba(18, 9, 26, 0.54);
+  border: 1px solid rgba(255, 240, 200, 0.22);
+  color: var(--muted-cream);
+  cursor: pointer;
+  font-family: var(--font-ui);
+  transition: transform 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.mode-btn strong {
+  font-size: 0.86rem;
+  color: #fff;
+}
+
+.mode-btn span {
+  font-size: 0.68rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--gold-bright);
+  opacity: 0.85;
+}
+
+.mode-btn:hover {
+  transform: translateY(-1px);
+  border-color: rgba(251, 191, 36, 0.55);
+}
+
+.mode-btn.is-selected {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.28), rgba(225, 29, 72, 0.22));
+  border-color: var(--gold);
+  box-shadow: 0 0 18px rgba(251, 191, 36, 0.26);
+}
+
 /* ---------- Buttons ---------- */
 
 .btn-primary,
@@ -499,6 +546,49 @@ body {
 .hud-time-pill[data-phase="NIGHT"] {
   border-color: rgba(196, 181, 253, 0.62);
   color: #ede9fe;
+}
+
+.hud-time-pill[data-phase="FINALE"] {
+  border-color: rgba(251, 113, 133, 0.85);
+  background: linear-gradient(135deg, rgba(153, 27, 27, 0.72), rgba(180, 83, 9, 0.72));
+  color: #fef08a;
+}
+
+/* Victory Screen */
+.victory-card {
+  width: min(500px, 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  border-color: rgba(253, 224, 71, 0.75);
+  box-shadow: 0 24px 64px rgba(10, 4, 16, 0.68), 0 0 42px rgba(251, 191, 36, 0.28);
+}
+
+.victory-crown {
+  font-size: 2.4rem;
+  line-height: 1;
+  filter: drop-shadow(0 6px 16px rgba(253, 224, 71, 0.6));
+  animation: gentleBob 2.2s ease-in-out infinite;
+}
+
+.victory-title {
+  background: linear-gradient(180deg, #fffdf0 0%, #fde047 58%, #f97316 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent !important;
+}
+
+.vic-stats-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.vic-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 6px;
 }
 
 .powerup-strip {

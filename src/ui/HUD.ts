@@ -10,7 +10,9 @@
 
 import type { WindState } from '../engine/Physics.ts';
 
-export type GameScreen = 'MENU' | 'PLAYING' | 'PAUSED' | 'GAMEOVER';
+export type GameScreen = 'MENU' | 'PLAYING' | 'PAUSED' | 'GAMEOVER' | 'VICTORY';
+export type GameMode = 'campaign' | 'endless';
+export type TimeOfDayLabel = 'MORNING' | 'AFTERNOON' | 'SUNSET' | 'NIGHT' | 'FINALE';
 
 export const UTTARAYAN_FACTS: string[] = [
   '“Kai Po Che!” rings across Ahmedabad’s rooftops in Gujarati the instant a rival’s kite string is sliced free.',
@@ -24,11 +26,13 @@ export const UTTARAYAN_FACTS: string[] = [
 ];
 
 export interface HUDCallbacks {
+  onModeChange: (mode: GameMode) => void;
   onPlay: () => void;
   onTutorialConfirm: () => void;
   onPauseToggle: () => void;
   onResume: () => void;
   onRestart: () => void;
+  onContinueEndless: () => void;
   onMainMenu: () => void;
   onMuteToggle: () => void;
   onDholToggle: () => void;
@@ -39,8 +43,9 @@ export interface HUDUpdateData {
   score: number;
   streak: number;
   streakTimerRatio: number;
-  wave: number;
-  timeOfDayLabel: 'MORNING' | 'AFTERNOON' | 'SUNSET' | 'NIGHT';
+  /** Label shown in top-left pill (e.g. `Level 2 • Cut 3/5 Kites` or `WAVE 2`). */
+  statusLabel: string;
+  timeOfDayLabel: TimeOfDayLabel;
   kitesCut: number;
   tension: number;
   isKheench: boolean;
@@ -62,6 +67,14 @@ export interface GameOverData {
   reason: 'tension' | 'cut';
 }
 
+export interface VictoryData {
+  score: number;
+  highScore: number;
+  isNewBest: boolean;
+  kitesCut: number;
+  bestStreak: number;
+}
+
 export class HUD {
   private readonly callbacks: HUDCallbacks;
 
@@ -70,6 +83,9 @@ export class HUD {
   private controlsOverlay!: HTMLElement;
   private pauseOverlay!: HTMLElement;
   private gameoverOverlay!: HTMLElement;
+  private victoryOverlay!: HTMLElement;
+  private modeCampaignBtn!: HTMLButtonElement;
+  private modeEndlessBtn!: HTMLButtonElement;
 
   // Dynamic HUD element references
   private scoreEl!: HTMLElement;
@@ -124,6 +140,7 @@ export class HUD {
     this.controlsOverlay = this.requireEl('controls-overlay');
     this.pauseOverlay = this.requireEl('pause-overlay');
     this.gameoverOverlay = this.requireEl('gameover-overlay');
+    this.victoryOverlay = this.requireEl('victory-overlay');
 
     // Gameplay HUD
     this.hudRoot.innerHTML = `
@@ -239,6 +256,17 @@ export class HUD {
           <span class="hs-value" id="menu-highscore">0</span>
         </div>
 
+        <div class="mode-selector" role="group" aria-label="Choose game mode">
+          <button type="button" class="mode-btn is-selected" id="mode-campaign-btn">
+            <strong>Festival Campaign</strong>
+            <span>5 Levels</span>
+          </button>
+          <button type="button" class="mode-btn" id="mode-endless-btn">
+            <strong>Endless Uttarayan</strong>
+            <span>Score Rush</span>
+          </button>
+        </div>
+
         <div class="menu-actions">
           <button class="btn-primary" id="btn-play">Play Now</button>
           <button class="btn-secondary" id="btn-open-controls">Controls &amp; Rules</button>
@@ -311,7 +339,7 @@ export class HUD {
           <div class="ctrl-chip"><strong>Golden Tukkal</strong> Rare glowing kite = <strong>3× Points</strong></div>
           <div class="ctrl-chip"><strong>Golden Firki</strong> Tension → 0% + 5s unbreakable string</div>
           <div class="ctrl-chip"><strong>Wind Gust</strong> Speed &amp; cutting-power boost</div>
-          <div class="ctrl-chip"><strong>Raja Patang</strong> Every 5 cuts — takes <strong>2 Pench clashes</strong>!</div>
+          <div class="ctrl-chip"><strong>Raja Patang</strong> Finale (3 clashes) &amp; Endless every 5 cuts</div>
           <div class="ctrl-chip"><strong>Birds</strong> Dodge flocks · <code>P</code>/<code>Esc</code> Pause · <code>B</code> Dhol · <code>M</code> Mute</div>
         </div>
 
@@ -377,7 +405,45 @@ export class HUD {
       </div>
     `;
 
+    // Grand Finale Victory Overlay (Level 5 Campaign Champion)
+    this.victoryOverlay.innerHTML = `
+      <div class="modal-card victory-card">
+        <div class="victory-crown" aria-hidden="true">👑</div>
+        <div class="modal-eyebrow">RAJA PATANG DEFEATED</div>
+        <h2 class="victory-title">UTTARAYAN CHAMPION!</h2>
+        <div class="go-newbest" id="vic-newbest" hidden>★ NEW HIGH SCORE ★</div>
+
+        <div class="go-score-big">
+          <span class="go-score-label">CHAMPION SCORE</span>
+          <span class="go-score-num" id="vic-score">0</span>
+        </div>
+
+        <div class="go-stats-grid vic-stats-grid">
+          <div class="go-stat">
+            <span class="go-stat-label">KITES CUT</span>
+            <span class="go-stat-val" id="vic-cuts">0</span>
+          </div>
+          <div class="go-stat">
+            <span class="go-stat-label">BEST STREAK</span>
+            <span class="go-stat-val" id="vic-streak">0</span>
+          </div>
+          <div class="go-stat">
+            <span class="go-stat-label">HIGH SCORE</span>
+            <span class="go-stat-val" id="vic-high">0</span>
+          </div>
+        </div>
+
+        <div class="vic-actions">
+          <button class="btn-primary" id="btn-continue-endless">Continue in Endless</button>
+          <button class="btn-secondary" id="btn-replay-campaign">Replay Campaign</button>
+          <button class="btn-ghost" id="btn-vic-menu">Menu</button>
+        </div>
+      </div>
+    `;
+
     // Bind dynamic refs
+    this.modeCampaignBtn = this.requireEl('mode-campaign-btn') as HTMLButtonElement;
+    this.modeEndlessBtn = this.requireEl('mode-endless-btn') as HTMLButtonElement;
     this.scoreEl = this.requireEl('hud-score');
     this.waveEl = this.requireEl('hud-wave');
     this.todEl = this.requireEl('hud-tod');
@@ -408,6 +474,14 @@ export class HUD {
     this.menuLoreEl.textContent = this.nextFact();
 
     // Button listeners
+    this.modeCampaignBtn.addEventListener('click', () => {
+      this.setMode('campaign');
+      this.callbacks.onModeChange('campaign');
+    });
+    this.modeEndlessBtn.addEventListener('click', () => {
+      this.setMode('endless');
+      this.callbacks.onModeChange('endless');
+    });
     this.requireEl('btn-play').addEventListener('click', () => this.callbacks.onPlay());
     this.requireEl('btn-open-controls').addEventListener('click', () => this.setControlsOpen(true));
     this.requireEl('btn-close-controls').addEventListener('click', () => this.setControlsOpen(false));
@@ -440,6 +514,9 @@ export class HUD {
 
     this.requireEl('btn-fly-again').addEventListener('click', () => this.callbacks.onRestart());
     this.requireEl('btn-go-menu').addEventListener('click', () => this.callbacks.onMainMenu());
+    this.requireEl('btn-continue-endless').addEventListener('click', () => this.callbacks.onContinueEndless());
+    this.requireEl('btn-replay-campaign').addEventListener('click', () => this.callbacks.onRestart());
+    this.requireEl('btn-vic-menu').addEventListener('click', () => this.callbacks.onMainMenu());
 
     // Mobile dedicated Kheench button
     const stopAndPull = (e: Event) => {
@@ -497,6 +574,11 @@ export class HUD {
     this.setControlsOpen(true);
   }
 
+  public setMode(mode: GameMode): void {
+    this.modeCampaignBtn.classList.toggle('is-selected', mode === 'campaign');
+    this.modeEndlessBtn.classList.toggle('is-selected', mode === 'endless');
+  }
+
   public setScreen(screen: GameScreen, highScore: number): void {
     this.activeScreen = screen;
     this.menuHighScoreEl.textContent = highScore.toLocaleString();
@@ -505,6 +587,7 @@ export class HUD {
     this.menuOverlay.classList.toggle('is-visible', screen === 'MENU');
     this.pauseOverlay.classList.toggle('is-visible', screen === 'PAUSED');
     this.gameoverOverlay.classList.toggle('is-visible', screen === 'GAMEOVER');
+    this.victoryOverlay.classList.toggle('is-visible', screen === 'VICTORY');
 
     if (screen === 'MENU') {
       this.menuLoreEl.textContent = this.nextFact();
@@ -513,6 +596,14 @@ export class HUD {
     if (screen !== 'PLAYING' && screen !== 'PAUSED') {
       this.setControlsOpen(false);
     }
+  }
+
+  public setVictory(data: VictoryData): void {
+    this.requireEl('vic-newbest').hidden = !data.isNewBest;
+    this.requireEl('vic-score').textContent = data.score.toLocaleString();
+    this.requireEl('vic-cuts').textContent = String(data.kitesCut);
+    this.requireEl('vic-streak').textContent = String(data.bestStreak);
+    this.requireEl('vic-high').textContent = data.highScore.toLocaleString();
   }
 
   public setGameOver(data: GameOverData): void {
@@ -590,7 +681,7 @@ export class HUD {
     }
 
     this.scoreEl.textContent = data.score.toLocaleString();
-    this.waveEl.textContent = `WAVE ${data.wave}`;
+    this.waveEl.textContent = data.statusLabel;
     this.todEl.textContent = data.timeOfDayLabel;
     this.todEl.dataset.phase = data.timeOfDayLabel;
 

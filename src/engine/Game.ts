@@ -9,7 +9,7 @@
 import { SoundManager } from '../audio/SoundManager.ts';
 import { BirdFlock, Kite, PowerUp, type KiteKind, type PowerUpType } from '../entities/Kite.ts';
 import { ParticleSystem } from '../entities/ParticleSystem.ts';
-import { HUD, type GameScreen } from '../ui/HUD.ts';
+import { HUD, type GameMode, type GameScreen, type TimeOfDayLabel } from '../ui/HUD.ts';
 import { Renderer } from '../ui/Renderer.ts';
 import {
   type Vec2,
@@ -29,8 +29,73 @@ const QUICK_CUT_SEC = 6.5;
 const GOLDEN_FIRKI_DURATION = 5.0;
 const WIND_GUST_DURATION = 6.0;
 
-type TimeOfDayLabel = 'MORNING' | 'AFTERNOON' | 'SUNSET' | 'NIGHT';
+interface CampaignLevelConfig {
+  level: number;
+  name: string;
+  subtitle: string;
+  dayTarget: number;
+  maxWindSpeed: number;
+  goalCuts: number;
+  pool: KiteKind[];
+  hasMiniBoss?: boolean;
+  isFinale?: boolean;
+}
 
+const CAMPAIGN_LEVELS: readonly CampaignLevelConfig[] = [
+  {
+    level: 1,
+    name: 'Morning Rooftops',
+    subtitle: 'Agaasi Dawn',
+    dayTarget: 0.0,
+    maxWindSpeed: 58,
+    goalCuts: 3,
+    pool: ['drifter'],
+  },
+  {
+    level: 2,
+    name: 'Pols of Ahmedabad',
+    subtitle: 'Midday Gusts',
+    dayTarget: 1.0,
+    maxWindSpeed: 88,
+    goalCuts: 5,
+    pool: ['drifter', 'cutter'],
+  },
+  {
+    level: 3,
+    name: 'Golden Hour Pench',
+    subtitle: 'Sunset Duel',
+    dayTarget: 2.0,
+    maxWindSpeed: 104,
+    goalCuts: 7,
+    pool: ['drifter', 'cutter', 'boss'],
+  },
+  {
+    level: 4,
+    name: 'Night Tukkals',
+    subtitle: 'Lantern Sky',
+    dayTarget: 3.0,
+    maxWindSpeed: 108,
+    goalCuts: 8,
+    pool: ['drifter', 'cutter', 'boss'],
+    hasMiniBoss: true,
+  },
+  {
+    level: 5,
+    name: 'The Grand Finale',
+    subtitle: 'Raja Patang Showdown',
+    dayTarget: 4.0,
+    maxWindSpeed: 114,
+    goalCuts: 1,
+    pool: ['cutter', 'drifter'],
+    isFinale: true,
+  },
+];
+
+/**
+ * Main game coordinator managing the state machine (`MENU`, `PLAYING`, `PAUSED`, `GAMEOVER`, `VICTORY`),
+ * 5-Level Festival Campaign & Endless Uttarayan modes, dual controls, Pench clashes,
+ * collectible power-ups, Raja Patang boss events, audio cues, and high-score persistence.
+ */
 export class Game {
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
@@ -45,11 +110,22 @@ export class Game {
   private dpr = 1;
 
   private state: GameScreen = 'MENU';
+  private mode: GameMode = 'campaign';
   private time = 0;
-  /** 0 Morning -> 1 Afternoon -> 2 Sunset -> 3 Night Uttarayan. */
+  /** 0 Morning -> 1 Afternoon -> 2 Sunset -> 3 Night -> 4 Crimson-Gold Finale. */
   private dayProgress = 1.65;
   private lastDayPhase: TimeOfDayLabel = 'MORNING';
   private wind: WindState = createWindState();
+
+  // Campaign progression state
+  private campaignLevel = 1;
+  private levelCuts = 0;
+  private miniBossSpawned = false;
+  private miniBossDefeated = false;
+  private rajaDefeatedInLevel = false;
+  private levelTransitionTimer = 0;
+  private bossWarningTimer = 0;
+  private victoryFireworkTimer = 0;
 
   private player: Kite | null = null;
   private rivals: Kite[] = [];
@@ -112,6 +188,11 @@ export class Game {
     this.highScore = this.loadHighScore();
 
     this.hud = new HUD({
+      onModeChange: (mode) => {
+        this.sound.unlock();
+        this.sound.playClick();
+        this.mode = mode;
+      },
       onPlay: () => {
         this.sound.unlock();
         this.sound.playClick();
@@ -141,6 +222,11 @@ export class Game {
         this.sound.unlock();
         this.sound.playClick();
         this.startNewRun();
+      },
+      onContinueEndless: () => {
+        this.sound.unlock();
+        this.sound.playClick();
+        this.continueIntoEndless();
       },
       onMainMenu: () => {
         this.sound.unlock();
@@ -217,10 +303,15 @@ export class Game {
   }
 
   private getTimeOfDayLabel(progress: number): TimeOfDayLabel {
+    if (progress >= 3.45) return 'FINALE';
     if (progress < 0.72) return 'MORNING';
     if (progress < 1.55) return 'AFTERNOON';
     if (progress < 2.38) return 'SUNSET';
     return 'NIGHT';
+  }
+
+  private getCurrentCampaignConfig(): CampaignLevelConfig {
+    return CAMPAIGN_LEVELS[clamp(this.campaignLevel - 1, 0, CAMPAIGN_LEVELS.length - 1)];
   }
 
   public resize(): void {
@@ -403,6 +494,7 @@ export class Game {
 
   private enterMenu(): void {
     this.state = 'MENU';
+    this.sound.cancelSpeech();
     this.resetInputFlags();
     this.particles.clearCombatEffects();
     this.activeClashes = [];
@@ -412,9 +504,12 @@ export class Game {
     this.powerUps = [];
     this.unbreakableTimer = 0;
     this.windBoostTimer = 0;
+    this.bossWarningTimer = 0;
+    this.levelTransitionTimer = 0;
     this.wind = createWindState();
     this.dayProgress = 1.65;
     this.lastDayPhase = 'SUNSET';
+    this.hud.setMode(this.mode);
 
     // Populate lively autonomous kites across the Ahmedabad sunset title screen.
     this.player = new Kite(
@@ -461,6 +556,14 @@ export class Game {
     this.goldenTrailCooldown = 0;
     this.nextRajaCutMilestone = 5;
     this.pendingRajaSpawn = false;
+    this.campaignLevel = 1;
+    this.levelCuts = 0;
+    this.miniBossSpawned = false;
+    this.miniBossDefeated = false;
+    this.rajaDefeatedInLevel = false;
+    this.levelTransitionTimer = 0;
+    this.bossWarningTimer = 0;
+    this.victoryFireworkTimer = 0;
     this.hitstopTimer = 0;
     this.shakeIntensity = 0;
     this.cameraZoom = 1;
@@ -478,8 +581,82 @@ export class Game {
     this.rawPointerPos = { x: this.width * 0.5, y: this.rooftopY * 0.44 };
     this.pointerPos = { x: this.width * 0.5, y: this.rooftopY * 0.44 };
 
-    this.queueWave(1);
+    if (this.mode === 'campaign') {
+      this.startCampaignLevel(1);
+    } else {
+      this.queueWave(1);
+    }
     this.hud.setScreen('PLAYING', this.highScore);
+  }
+
+  /** Seamlessly transitions a Campaign Champion run into Endless Uttarayan preserving score & stats. */
+  private continueIntoEndless(): void {
+    this.mode = 'endless';
+    this.hud.setMode('endless');
+    this.state = 'PLAYING';
+    this.resetInputFlags();
+    this.rivals = [];
+    this.pendingSpawns = [];
+    this.bossWarningTimer = 0;
+    this.levelTransitionTimer = 0;
+    this.nextRajaCutMilestone = this.kitesCut + 5;
+    this.pendingRajaSpawn = false;
+    this.dayProgress = 2.6;
+    this.lastDayPhase = 'NIGHT';
+
+    if (!this.player || this.player.state === 'cut') {
+      this.player = new Kite(
+        'player',
+        { x: this.width * 0.5, y: this.rooftopY * 0.52 },
+        { x: this.width * 0.5, y: this.rooftopY - 12 },
+        this.wave
+      );
+    } else {
+      this.player.tension = 0;
+    }
+
+    this.queueWave(Math.max(5, this.wave + 1));
+    this.hud.showAnnouncement('ENDLESS UTTARAYAN BEGINS!', 'boss', 2.4);
+    this.hud.setScreen('PLAYING', this.highScore);
+  }
+
+  private startCampaignLevel(levelNum: number): void {
+    this.campaignLevel = clamp(levelNum, 1, CAMPAIGN_LEVELS.length);
+    this.wave = this.campaignLevel;
+    this.levelCuts = 0;
+    this.miniBossSpawned = false;
+    this.miniBossDefeated = false;
+    this.rajaDefeatedInLevel = false;
+    this.pendingSpawns = [];
+    this.rivals = [];
+    this.clashProgress.clear();
+    this.spawnTimer = 0.45;
+    if (this.player) {
+      this.player.tension = 0;
+    }
+
+    const cfg = this.getCurrentCampaignConfig();
+    this.wind.targetSpeed = Math.min(this.wind.targetSpeed, cfg.maxWindSpeed);
+    this.wind.speed = Math.min(this.wind.speed, cfg.maxWindSpeed);
+
+    if (cfg.isFinale) {
+      // Dramatic Level 5 finale: escort Fighter + 3-clash Raja Patang!
+      this.pendingSpawns = ['cutter'];
+      this.spawnRajaPatang(3);
+      return;
+    }
+
+    // Seed initial batch smoothly for the level
+    for (let i = 0; i < Math.min(cfg.goalCuts, 4); i++) {
+      this.pendingSpawns.push(cfg.pool[i % cfg.pool.length]);
+    }
+
+    this.hud.showAnnouncement(
+      `LEVEL ${cfg.level} · ${cfg.name.toUpperCase()}`,
+      cfg.level === 4 ? 'boss' : 'wave',
+      2.6
+    );
+    this.sound.playWaveChime(cfg.level >= 4);
   }
 
   private resetInputFlags(): void {
@@ -501,6 +678,7 @@ export class Game {
   private setPaused(paused: boolean): void {
     if (paused && this.state === 'PLAYING') {
       this.state = 'PAUSED';
+      this.sound.cancelSpeech();
       this.mouseKheench = false;
       this.keyKheench = false;
       this.touchKheench = false;
@@ -593,18 +771,33 @@ export class Game {
     this.shakeIntensity *= Math.exp(-dt * 11.5);
     this.cameraZoom = lerp(this.cameraZoom, 1, 1 - Math.exp(-dt * 9.5));
 
-    // Wind field updates continuously across menu & gameplay
+    // Wind field updates continuously across menu & gameplay (capped gently in early Campaign levels)
     updateWind(this.wind, simDt);
+    if (this.mode === 'campaign' && this.state === 'PLAYING') {
+      const cfg = this.getCurrentCampaignConfig();
+      this.wind.targetSpeed = Math.min(this.wind.targetSpeed, cfg.maxWindSpeed);
+    }
     if (this.wind.justShifted && this.state === 'PLAYING') {
       this.sound.playWindShift();
       this.hud.showAnnouncement('WIND SHIFTING!', 'wind', 1.7);
     }
 
-    // Dynamic Time-of-Day progression driven smoothly by score (Morning -> Afternoon -> Sunset -> Night!)
-    const targetDay = this.state === 'MENU' ? 1.65 : this.getTimeOfDayTarget(this.score);
+    if (this.bossWarningTimer > 0) {
+      this.bossWarningTimer = Math.max(0, this.bossWarningTimer - dt);
+    }
+
+    // Dynamic Time-of-Day progression driven by Campaign Level or Endless Score!
+    const targetDay =
+      this.state === 'MENU'
+        ? 1.65
+        : this.state === 'VICTORY'
+          ? 4.0
+          : this.mode === 'campaign'
+            ? this.getCurrentCampaignConfig().dayTarget
+            : this.getTimeOfDayTarget(this.score);
     this.dayProgress = lerp(this.dayProgress, targetDay, 1 - Math.exp(-dt * 0.55));
     const currentPhase = this.getTimeOfDayLabel(this.dayProgress);
-    if (this.state === 'PLAYING' && currentPhase !== this.lastDayPhase) {
+    if (this.state === 'PLAYING' && this.mode === 'endless' && currentPhase !== this.lastDayPhase) {
       this.lastDayPhase = currentPhase;
       const announceText =
         currentPhase === 'AFTERNOON'
@@ -637,6 +830,18 @@ export class Game {
 
     if (this.state === 'PLAYING') {
       this.updatePlaying(dt, simDt);
+    } else if (this.state === 'VICTORY') {
+      this.victoryFireworkTimer -= dt;
+      if (this.victoryFireworkTimer <= 0) {
+        this.victoryFireworkTimer = 0.55 + Math.random() * 0.35;
+        this.particles.emitFirework(
+          this.width * (0.14 + Math.random() * 0.72),
+          this.rooftopY * (0.14 + Math.random() * 0.38)
+        );
+        this.sound.playFireworkPop();
+      }
+      this.updateCutKites(simDt);
+      this.updateBirds(simDt);
     } else if (this.state === 'GAMEOVER') {
       // Keep tumbling kites & confetti drifting gracefully behind Game Over overlay.
       for (const rival of this.rivals) {
@@ -688,21 +893,60 @@ export class Game {
       }
     }
 
-    // Spawn queued rivals (max 4 simultaneous active rivals for crisp clarity)
-    if (this.player?.state === 'active') {
-      const maxConcurrent = Math.min(4, 2 + Math.floor(this.wave / 2));
-      if (this.pendingSpawns.length > 0 && this.rivals.length < maxConcurrent) {
-        this.spawnTimer -= simDt;
-        if (this.spawnTimer <= 0) {
-          const next = this.pendingSpawns.shift()!;
-          this.spawnRival(next);
-          this.spawnTimer = 1.65;
+    // Handle brief celebratory breather between Campaign levels
+    if (this.levelTransitionTimer > 0) {
+      this.levelTransitionTimer -= dt;
+      if (this.levelTransitionTimer <= 0 && this.mode === 'campaign') {
+        this.startCampaignLevel(this.campaignLevel + 1);
+      }
+    } else if (this.player?.state === 'active') {
+      // Spawn queued rivals (Campaign vs Endless pacing)
+      if (this.mode === 'campaign') {
+        const cfg = this.getCurrentCampaignConfig();
+        const maxConcurrent = cfg.isFinale ? 2 : Math.min(4, 2 + Math.floor(cfg.level / 2));
+
+        // Spawn Level 4 Mini-Boss (2-hit Golden Tukkal) midway through Night Tukkals!
+        if (cfg.hasMiniBoss && !this.miniBossSpawned && this.levelCuts >= 3) {
+          this.miniBossSpawned = true;
+          this.spawnMiniBoss();
         }
-      } else if (this.pendingSpawns.length === 0 && this.rivals.length === 0) {
-        this.waveClearDelay += simDt;
-        if (this.waveClearDelay >= 1.15) {
-          this.waveClearDelay = 0;
-          this.queueWave(this.wave + 1);
+
+        if (cfg.isFinale) {
+          if (this.pendingSpawns.length > 0 && this.rivals.length < maxConcurrent) {
+            this.spawnTimer -= simDt;
+            if (this.spawnTimer <= 0) {
+              this.spawnRival(this.pendingSpawns.shift()!);
+              this.spawnTimer = 2.6;
+            }
+          }
+        } else {
+          const remainingNormal = Math.max(0, cfg.goalCuts - this.levelCuts);
+          if (this.pendingSpawns.length > 0 && this.rivals.length < maxConcurrent) {
+            this.spawnTimer -= simDt;
+            if (this.spawnTimer <= 0) {
+              this.spawnRival(this.pendingSpawns.shift()!);
+              this.spawnTimer = 1.55;
+            }
+          } else if (this.pendingSpawns.length === 0 && this.rivals.length < Math.min(maxConcurrent, remainingNormal)) {
+            this.pendingSpawns.push(cfg.pool[this.paletteCounter % cfg.pool.length]);
+            this.spawnTimer = 1.2;
+          }
+        }
+      } else {
+        const maxConcurrent = Math.min(4, 2 + Math.floor(this.wave / 2));
+        if (this.pendingSpawns.length > 0 && this.rivals.length < maxConcurrent) {
+          this.spawnTimer -= simDt;
+          if (this.spawnTimer <= 0) {
+            const next = this.pendingSpawns.shift()!;
+            this.spawnRival(next);
+            this.spawnTimer = 1.65;
+          }
+        } else if (this.pendingSpawns.length === 0 && this.rivals.length === 0) {
+          this.waveClearDelay += simDt;
+          if (this.waveClearDelay >= 1.15) {
+            this.waveClearDelay = 0;
+            this.queueWave(this.wave + 1);
+          }
         }
       }
     }
@@ -711,10 +955,15 @@ export class Game {
     if (this.unbreakableTimer > 0) this.unbreakableTimer = Math.max(0, this.unbreakableTimer - simDt);
     if (this.windBoostTimer > 0) this.windBoostTimer = Math.max(0, this.windBoostTimer - simDt);
 
-    // Spawn queued Raja Patang boss event cleanly if no Raja is currently airborne
-    if (this.pendingRajaSpawn && this.player?.state === 'active' && !this.rivals.some((r) => r.kind === 'raja')) {
+    // Spawn queued Endless Raja Patang boss event cleanly if no Raja is currently airborne
+    if (
+      this.mode === 'endless' &&
+      this.pendingRajaSpawn &&
+      this.player?.state === 'active' &&
+      !this.rivals.some((r) => r.kind === 'raja')
+    ) {
       this.pendingRajaSpawn = false;
-      this.spawnRajaPatang();
+      this.spawnRajaPatang(2);
     }
 
     // Update player kite with silky exponential pointer smoothing for trackpads & mice
@@ -819,12 +1068,28 @@ export class Game {
       }
     }
 
+    // Build HUD status badge (Campaign goal vs Endless Wave)
+    let statusLabel = `WAVE ${this.wave}`;
+    if (this.mode === 'campaign') {
+      const cfg = this.getCurrentCampaignConfig();
+      if (cfg.isFinale) {
+        const raja = this.rivals.find((r) => r.kind === 'raja');
+        const hitsDone = raja ? raja.maxHp - raja.hp : this.rajaDefeatedInLevel ? 3 : 0;
+        statusLabel = `Level 5 • Raja Patang ${hitsDone}/3`;
+      } else if (cfg.hasMiniBoss) {
+        const mbTag = this.miniBossDefeated ? '✓' : 'Mini-Boss';
+        statusLabel = `Level 4 • Cut ${Math.min(this.levelCuts, cfg.goalCuts)}/${cfg.goalCuts} + ${mbTag}`;
+      } else {
+        statusLabel = `Level ${cfg.level} • Cut ${Math.min(this.levelCuts, cfg.goalCuts)}/${cfg.goalCuts} Kites`;
+      }
+    }
+
     // Push live state to DOM HUD
     this.hud.update(dt, {
       score: this.score,
       streak: this.streak,
       streakTimerRatio: this.streak > 0 ? clamp(this.streakTimer / STREAK_WINDOW_SEC, 0, 1) : 0,
-      wave: this.wave,
+      statusLabel,
       timeOfDayLabel: this.getTimeOfDayLabel(this.dayProgress),
       kitesCut: this.kitesCut,
       tension: this.player ? this.player.tension : 0,
@@ -838,7 +1103,32 @@ export class Game {
     });
   }
 
-  private spawnRajaPatang(): void {
+  private spawnMiniBoss(): void {
+    const fromLeft = Math.random() < 0.5;
+    const anchorX = fromLeft ? this.width * 0.18 : this.width * 0.82;
+    const startX = fromLeft ? 58 : this.width - 58;
+    const startY = clamp(this.rooftopY * 0.3, 96, this.rooftopY - 180);
+    const mb = new Kite(
+      'boss',
+      { x: startX, y: startY },
+      { x: anchorX, y: this.rooftopY - 10 },
+      this.wave,
+      0,
+      { hp: 2, isMiniBoss: true }
+    );
+    this.rivals.push(mb);
+    this.sound.playBossEntrance(false);
+    this.hud.showAnnouncement('GOLDEN TUKKAL MINI-BOSS!', 'boss', 2.8);
+    this.particles.emitBanner('MINI-BOSS!', this.width * 0.5, this.rooftopY * 0.3, {
+      subtext: '2 PENCH CLASHES TO CUT',
+      color: '#fef08a',
+      accent: '#f59e0b',
+      scale: 1.05,
+      duration: 2.0,
+    });
+  }
+
+  private spawnRajaPatang(hp = 3): void {
     const fromLeft = Math.random() < 0.5;
     const anchorX = fromLeft ? this.width * 0.16 : this.width * 0.84;
     const startX = fromLeft ? 58 : this.width - 58;
@@ -848,18 +1138,20 @@ export class Game {
       { x: startX, y: startY },
       { x: anchorX, y: this.rooftopY - 10 },
       this.wave,
-      0
+      0,
+      { hp }
     );
     this.rivals.push(raja);
-    this.shakeIntensity = Math.max(this.shakeIntensity, 8);
-    this.sound.playBossEntrance();
+    this.bossWarningTimer = 2.6;
+    this.shakeIntensity = Math.max(this.shakeIntensity, 10);
+    this.sound.playBossEntrance(true);
     this.hud.showAnnouncement('RAJA PATANG APPROACHES!', 'boss', 3.2);
     this.particles.emitBanner('RAJA PATANG!', this.width * 0.5, this.rooftopY * 0.28, {
-      subtext: 'ROYAL BOSS · 2 PENCH CLASHES TO CUT',
+      subtext: `ROYAL BOSS · ${hp} PENCH CLASHES TO CUT`,
       color: '#fef08a',
       accent: '#dc2626',
-      scale: 1.15,
-      duration: 2.3,
+      scale: 1.18,
+      duration: 2.4,
     });
   }
 
@@ -1042,10 +1334,11 @@ export class Game {
   private cutRivalKite(index: number, cutPoint: Vec2, cutSegIndex?: number): void {
     const rival = this.rivals[index];
     const isRaja = rival.kind === 'raja';
+    const isMiniBoss = rival.isMiniBoss;
     const isBoss = rival.kind === 'boss';
 
-    // Raja Patang requires 2 successful Pench clashes to sever completely!
-    if (isRaja && rival.hp > 1) {
+    // Multi-hit bosses (Mini-Boss = 2 clashes, Raja Patang = 2 in Endless / 3 in Level 5 Finale)
+    if ((isRaja || isMiniBoss) && rival.hp > 1) {
       rival.hp -= 1;
       rival.spawnProtection = 1.35;
       rival.isKheench = false;
@@ -1065,7 +1358,7 @@ export class Game {
       this.particles.emitShockwave(cutPoint.x, cutPoint.y, '#fb7185', 112);
       this.particles.emitClashSparks(cutPoint.x, cutPoint.y, true, 30, 1.0);
       this.particles.emitBanner('ARMOR CRACKED!', rival.pos.x, rival.pos.y - 34, {
-        subtext: '1 MORE PENCH TO CUT RAJA PATANG!',
+        subtext: `${rival.hp} ${rival.hp === 1 ? 'CLASH' : 'CLASHES'} LEFT!`,
         color: '#fef08a',
         accent: '#e11d48',
         scale: 1.08,
@@ -1087,8 +1380,16 @@ export class Game {
     this.streakTimer = STREAK_WINDOW_SEC;
     this.bestStreak = Math.max(this.bestStreak, this.streak);
 
-    // Trigger Raja Patang Royal Boss wave every 5 kites cut!
-    if (this.kitesCut >= this.nextRajaCutMilestone) {
+    if (this.mode === 'campaign') {
+      if (isMiniBoss) {
+        this.miniBossDefeated = true;
+      } else if (isRaja) {
+        this.rajaDefeatedInLevel = true;
+      } else {
+        this.levelCuts += 1;
+      }
+    } else if (this.kitesCut >= this.nextRajaCutMilestone) {
+      // Trigger Endless Raja Patang Boss every 5 kites cut!
       this.nextRajaCutMilestone += 5;
       this.pendingRajaSpawn = true;
     }
@@ -1120,10 +1421,16 @@ export class Game {
     const subParts: string[] = [];
 
     if (isRaja) {
-      bannerTitle = 'RAJA PATANG CUT!';
+      bannerTitle = 'KAI PO CHE!';
       bannerColor = '#fef08a';
       bannerAccent = '#dc2626';
-      bannerScale = 1.28;
+      bannerScale = 1.32;
+      subParts.push('RAJA PATANG DEFEATED!');
+    } else if (isMiniBoss) {
+      bannerTitle = 'MINI-BOSS CUT!';
+      bannerColor = '#fef08a';
+      bannerAccent = '#f59e0b';
+      bannerScale = 1.24;
       subParts.push('KAI PO CHE!');
     } else if (this.streak >= 5) {
       bannerTitle = 'UNSTOPPABLE!';
@@ -1157,8 +1464,7 @@ export class Game {
     }
 
     subParts.push(`+${earned}`);
-    if (isRaja) subParts.push('ROYAL BOSS');
-    else if (isBoss) subParts.push('3× TUKKAL');
+    if (isBoss && !isMiniBoss) subParts.push('3× TUKKAL');
     if (isQuickCut) subParts.push('QUICK CUT');
 
     this.particles.emitBanner(bannerTitle, rival.pos.x, rival.pos.y - 26, {
@@ -1169,10 +1475,76 @@ export class Game {
       duration: isRaja || isBoss || this.streak >= 5 ? 2.1 : 1.5,
     });
 
-    this.sound.playCutCelebration(isBoss || isRaja, this.streak);
-    if (isRaja || isBoss || this.streak >= 3) {
-      this.sound.playComboFlourish(isRaja || isBoss);
+    if (isRaja) {
+      this.particles.emitFirework(cutPoint.x, cutPoint.y);
+      this.sound.playCutCelebration(true, this.streak);
+      this.sound.playRajaDefeatedVictory();
+    } else {
+      this.sound.playCutCelebration(isBoss, this.streak);
+      if (isBoss || this.streak >= 3) {
+        this.sound.playComboFlourish(isBoss);
+      }
     }
+
+    // Check Campaign level completion & Grand Finale Champion Victory!
+    if (this.mode === 'campaign' && this.levelTransitionTimer <= 0) {
+      const cfg = this.getCurrentCampaignConfig();
+      if (cfg.isFinale && this.rajaDefeatedInLevel) {
+        this.finishCampaignVictory();
+      } else if (
+        !cfg.isFinale &&
+        this.levelCuts >= cfg.goalCuts &&
+        (!cfg.hasMiniBoss || this.miniBossDefeated)
+      ) {
+        this.triggerLevelComplete(cfg.level);
+      }
+    }
+  }
+
+  private triggerLevelComplete(clearedLevel: number): void {
+    this.pendingSpawns = [];
+    this.rivals = [];
+    this.clashProgress.clear();
+    this.levelTransitionTimer = 2.15;
+    if (this.player) this.player.tension = 0;
+
+    this.particles.emitFirework(this.width * 0.3, this.rooftopY * 0.3);
+    this.particles.emitFirework(this.width * 0.7, this.rooftopY * 0.28);
+    this.particles.emitBanner('LEVEL COMPLETE!', this.width * 0.5, this.rooftopY * 0.38, {
+      subtext: `LEVEL ${clearedLevel} CLEARED · NEXT SKY RISING!`,
+      color: '#fef08a',
+      accent: '#f59e0b',
+      scale: 1.22,
+      duration: 2.0,
+    });
+    this.hud.showAnnouncement(`LEVEL ${clearedLevel} COMPLETE!`, 'boss', 2.0);
+    this.sound.playLevelComplete();
+  }
+
+  private finishCampaignVictory(): void {
+    const isNewBest = this.score > this.highScore;
+    if (isNewBest) {
+      this.highScore = this.score;
+      this.saveHighScore(this.highScore);
+    }
+
+    this.state = 'VICTORY';
+    this.rivals = [];
+    this.pendingSpawns = [];
+    this.bossWarningTimer = 0;
+    this.victoryFireworkTimer = 0.2;
+    this.resetInputFlags();
+    this.particles.emitFirework(this.width * 0.28, this.rooftopY * 0.25);
+    this.particles.emitFirework(this.width * 0.72, this.rooftopY * 0.26);
+
+    this.hud.setVictory({
+      score: this.score,
+      highScore: this.highScore,
+      isNewBest,
+      kitesCut: this.kitesCut,
+      bestStreak: this.bestStreak,
+    });
+    this.hud.setScreen('VICTORY', this.highScore);
   }
 
   private triggerPlayerLoss(reason: 'tension' | 'cut', cutPoint?: Vec2, cutSegIndex?: number): void {
@@ -1208,6 +1580,8 @@ export class Game {
   }
 
   private finishGameOver(): void {
+    this.sound.cancelSpeech();
+    this.bossWarningTimer = 0;
     const isNewBest = this.score > this.highScore;
     if (isNewBest) {
       this.highScore = this.score;
@@ -1248,6 +1622,7 @@ export class Game {
       rooftopY: this.rooftopY,
       time: this.time,
       dayProgress: this.dayProgress,
+      bossWarningTimer: this.bossWarningTimer,
       wind: this.wind,
       player: this.player,
       rivals: this.rivals,

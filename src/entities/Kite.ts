@@ -187,16 +187,23 @@ export class Kite {
   /** Cached string tension score bonus for Pench duels. */
   public readonly strengthBonus: number;
   public readonly pointValue: number;
-  /** Successful Pench clashes required to cut this kite (Raja Patang takes 2!). */
+  /** Successful Pench clashes required to cut this kite (Mini-Boss = 2, Raja Patang Finale = 3). */
   public hp = 1;
   public readonly maxHp: number;
+  /** True for the Level 4 crowned Golden Tukkal Mini-Boss. */
+  public readonly isMiniBoss: boolean;
 
+  /**
+   * Constructs a player or AI kite entity with archetype physics, palette,
+   * Verlet ribbon tails, and optional HP override for boss encounters.
+   */
   constructor(
     kind: KiteKind,
     startPos: Vec2,
     anchor: Vec2,
     waveLevel = 1,
-    paletteIndex = 0
+    paletteIndex = 0,
+    options?: { hp?: number; isMiniBoss?: boolean }
   ) {
     this.id = nextKiteId++;
     this.kind = kind;
@@ -204,6 +211,7 @@ export class Kite {
     this.anchor = { x: anchor.x, y: anchor.y };
     this.phase = Math.random() * Math.PI * 2;
     this.demoSeed = Math.random() * 100;
+    this.isMiniBoss = Boolean(options?.isMiniBoss);
 
     if (kind === 'player') {
       this.palette = PLAYER_PALETTE;
@@ -217,20 +225,22 @@ export class Kite {
       this.palette = RAJA_PALETTE;
       this.size = 54;
       this.strengthBonus = 26 + Math.min(20, waveLevel * 2);
-      this.pointValue = 600;
+      this.pointValue = 750;
       this.tailSegLen = 11.5;
       this.spawnProtection = 2.4;
-      this.hp = 2;
-      this.maxHp = 2;
+      const royalHp = options?.hp ?? 2;
+      this.hp = royalHp;
+      this.maxHp = royalHp;
     } else if (kind === 'boss') {
       this.palette = BOSS_PALETTE;
-      this.size = 44;
-      this.strengthBonus = 22 + Math.min(16, waveLevel * 1.8);
-      this.pointValue = 300;
-      this.tailSegLen = 10.5;
-      this.spawnProtection = 2.0;
-      this.hp = 1;
-      this.maxHp = 1;
+      this.size = this.isMiniBoss ? 49 : 44;
+      this.strengthBonus = (this.isMiniBoss ? 25 : 22) + Math.min(16, waveLevel * 1.8);
+      this.pointValue = this.isMiniBoss ? 450 : 300;
+      this.tailSegLen = this.isMiniBoss ? 11.0 : 10.5;
+      this.spawnProtection = 2.1;
+      const bossHp = options?.hp ?? 1;
+      this.hp = bossHp;
+      this.maxHp = bossHp;
     } else if (kind === 'cutter') {
       this.palette = CUTTER_PALETTES[paletteIndex % CUTTER_PALETTES.length];
       this.size = 31;
