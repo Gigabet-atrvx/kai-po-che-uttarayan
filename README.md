@@ -77,23 +77,21 @@ Strictly respects the global Mute toggle (`M`) and unlocks cleanly on first user
 ## System Architecture
 
 ```mermaid
-flowchart TD
-    Main["src/main.ts (Entry & RAF Loop)"] --> Game["src/engine/Game.ts (5 Modes, 10-Level Campaign, Events & Achievements)"]
-
-    Game --> Catalog["src/data/Catalog.ts (Modes, Levels, Bosses, Bazaar & Storage)"]
-    Game --> Physics["src/engine/Physics.ts (Wind, Catenary, Verlet & Pench Math)"]
-    Game --> Entities["src/entities/Kite.ts (Kites, 4 Royal Bosses, PowerUps, Thermals, Birds)"]
-    Game --> Particles["src/entities/ParticleSystem.ts (Sparks, Confetti, Fireworks, Sparklers)"]
-    Game --> Audio["src/audio/SoundManager.ts (Dhol Groove, War-Horn, Voices & Cheer)"]
-    Game --> Renderer["src/ui/Renderer.ts (6-Stage Sky, Mandalas, Crowd & Telemetry)"]
-    Game --> HUD["src/ui/HUD.ts (Mode Bar, Bazaar, Settings, Toasts & Overlays)"]
-    HUD --> Postcard["src/ui/PostcardExporter.ts (1200x630 PNG Postcard Download)"]
-
-    Entities --> Physics
-    Particles --> Physics
-    Renderer --> Entities
-    Renderer --> Particles
-    Game --> Storage["localStorage (High Score, Loadout, Settings, Achievements, Audio)"]
+graph TD
+  Main["src/main.ts - Entry and RAF Loop"] --> Game["src/engine/Game.ts - Modes, Campaign and Events"]
+  Game --> Catalog["src/data/Catalog.ts - Levels, Bosses and Bazaar"]
+  Game --> Physics["src/engine/Physics.ts - Wind, Catenary and Pench"]
+  Game --> Entities["src/entities/Kite.ts - Kites, Bosses and PowerUps"]
+  Game --> Particles["src/entities/ParticleSystem.ts - Sparks and Fireworks"]
+  Game --> Audio["src/audio/SoundManager.ts - Dhol, Voices and SFX"]
+  Game --> Renderer["src/ui/Renderer.ts - Sky, Mandalas and Crowd"]
+  Game --> HUD["src/ui/HUD.ts - Menus, Bazaar and Overlays"]
+  HUD --> Postcard["src/ui/PostcardExporter.ts - PNG Card Export"]
+  Entities --> Physics
+  Particles --> Physics
+  Renderer --> Entities
+  Renderer --> Particles
+  Game --> Storage["localStorage - Scores, Loadout and Settings"]
 ```
 
 ---
