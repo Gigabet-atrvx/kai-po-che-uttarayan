@@ -7,7 +7,7 @@
  */
 
 import { type Vec2, type VerletNode, type WindState, clamp, lerp } from '../engine/Physics.ts';
-import type { BirdFlock, Kite } from '../entities/Kite.ts';
+import type { BirdFlock, Kite, PowerUp } from '../entities/Kite.ts';
 import type { ParticleSystem } from '../entities/ParticleSystem.ts';
 
 interface Cloud {
@@ -53,12 +53,16 @@ export interface RenderState {
   height: number;
   rooftopY: number;
   time: number;
-  duskFactor: number;
+  /** Continuous time-of-day stage: 0 Morning, 1 Afternoon, 2 Sunset, 3 Night Uttarayan. */
+  dayProgress: number;
   wind: WindState;
   player: Kite | null;
   rivals: Kite[];
   cutKites: Kite[];
   birds: BirdFlock[];
+  powerUps: PowerUp[];
+  unbreakableActive: boolean;
+  windBoostActive: boolean;
   particles: ParticleSystem;
   shakeX: number;
   shakeY: number;
@@ -76,6 +80,22 @@ function mixRgb(a: [number, number, number], b: [number, number, number], t: num
   const g = Math.round(lerp(a[1], b[1], c));
   const bl = Math.round(lerp(a[2], b[2], c));
   return `rgb(${r}, ${g}, ${bl})`;
+}
+
+/** Smoothly interpolates across 4 Time-of-Day RGB keyframes (Morning -> Afternoon -> Sunset -> Night). */
+function mixTimeColor(
+  keys: readonly [
+    [number, number, number],
+    [number, number, number],
+    [number, number, number],
+    [number, number, number],
+  ],
+  dayProgress: number
+): string {
+  const p = clamp(dayProgress, 0, 3);
+  if (p < 1) return mixRgb(keys[0], keys[1], p);
+  if (p < 2) return mixRgb(keys[1], keys[2], p - 1);
+  return mixRgb(keys[2], keys[3], p - 2);
 }
 
 function seededRand(seed: number): () => number {
@@ -292,10 +312,15 @@ export class Renderer {
 
     // Active strings first so kites always read clearly above crossing lines
     for (const rival of state.rivals) {
-      this.drawString(ctx, rival, state.time, false);
+      this.drawString(ctx, rival, state.time, false, false, false);
     }
     if (state.player && state.player.state === 'active') {
-      this.drawString(ctx, state.player, state.time, true);
+      this.drawString(ctx, state.player, state.time, true, state.unbreakableActive, state.windBoostActive);
+    }
+
+    // Collectible drifting power-ups (Golden Firki & Wind Gust)
+    for (const pu of state.powerUps) {
+      this.drawPowerUp(ctx, pu, state.time);
     }
 
     // Bird flocks flying across sky
@@ -310,12 +335,12 @@ export class Renderer {
 
     // Rival kites
     for (const rival of state.rivals) {
-      this.drawKite(ctx, rival, state.time);
+      this.drawKite(ctx, rival, state.time, false, false);
     }
 
     // Player kite drawn on top with crisp silhouette clarity
     if (state.player && state.player.state === 'active') {
-      this.drawKite(ctx, state.player, state.time);
+      this.drawKite(ctx, state.player, state.time, state.unbreakableActive, state.windBoostActive);
     }
 
     // Subtle cursor target reticle when playing with pointer
@@ -339,23 +364,79 @@ export class Renderer {
   }
 
   private drawSky(ctx: CanvasRenderingContext2D, state: RenderState): void {
-    const { width, height, duskFactor, time } = state;
+    const { width, height, dayProgress, time } = state;
     const grad = ctx.createLinearGradient(0, 0, 0, height);
-    grad.addColorStop(0, mixRgb([37, 42, 92], [18, 17, 48], duskFactor));
-    grad.addColorStop(0.28, mixRgb([126, 62, 108], [67, 32, 82], duskFactor));
-    grad.addColorStop(0.56, mixRgb([217, 94, 72], [156, 54, 76], duskFactor));
-    grad.addColorStop(0.80, mixRgb([247, 165, 76], [225, 114, 62], duskFactor));
-    grad.addColorStop(1, mixRgb([255, 224, 152], [244, 165, 92], duskFactor));
+    // 0: Bright Morning Sky | 1: Golden Afternoon | 2: Deep Orange Sunset | 3: Night Uttarayan
+    grad.addColorStop(
+      0,
+      mixTimeColor(
+        [
+          [38, 130, 214],
+          [36, 98, 174],
+          [44, 30, 82],
+          [9, 13, 38],
+        ],
+        dayProgress
+      )
+    );
+    grad.addColorStop(
+      0.3,
+      mixTimeColor(
+        [
+          [88, 176, 236],
+          [116, 146, 198],
+          [134, 52, 88],
+          [20, 24, 62],
+        ],
+        dayProgress
+      )
+    );
+    grad.addColorStop(
+      0.6,
+      mixTimeColor(
+        [
+          [166, 218, 246],
+          [238, 184, 118],
+          [218, 86, 54],
+          [36, 30, 74],
+        ],
+        dayProgress
+      )
+    );
+    grad.addColorStop(
+      0.84,
+      mixTimeColor(
+        [
+          [234, 242, 236],
+          [252, 212, 130],
+          [248, 142, 54],
+          [56, 36, 78],
+        ],
+        dayProgress
+      )
+    );
+    grad.addColorStop(
+      1,
+      mixTimeColor(
+        [
+          [255, 246, 214],
+          [255, 232, 168],
+          [255, 192, 92],
+          [78, 42, 72],
+        ],
+        dayProgress
+      )
+    );
 
     ctx.fillStyle = grad;
     ctx.fillRect(-20, -20, width + 40, height + 40);
 
-    // Delicate twilight stars emerge as waves progress
-    const starVis = clamp((duskFactor - 0.15) * 1.15, 0, 0.85);
+    // Twinkling stars sparkle brightly as sunset gives way to Night Uttarayan
+    const starVis = clamp((dayProgress - 1.85) / 0.95, 0, 0.95);
     if (starVis > 0.02) {
       ctx.fillStyle = '#fffbeb';
       for (const s of this.stars) {
-        const twinkle = 0.45 + 0.55 * Math.sin(time * 2.2 + s.phase);
+        const twinkle = 0.45 + 0.55 * Math.sin(time * 2.4 + s.phase);
         ctx.globalAlpha = starVis * twinkle;
         ctx.beginPath();
         ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
@@ -366,50 +447,137 @@ export class Renderer {
   }
 
   private drawSun(ctx: CanvasRenderingContext2D, state: RenderState): void {
-    const { width, rooftopY, duskFactor, time } = state;
-    const sunX = width * 0.5;
-    const sunY = lerp(rooftopY * 0.72, rooftopY * 0.90, duskFactor);
-    const sunR = Math.min(width, rooftopY) * 0.135;
+    const { width, rooftopY, dayProgress, time } = state;
 
-    // Outer warm atmospheric glow
-    const outer = ctx.createRadialGradient(sunX, sunY, sunR * 0.3, sunX, sunY, sunR * 4.4);
-    outer.addColorStop(0, 'rgba(255, 241, 178, 0.72)');
-    outer.addColorStop(0.28, 'rgba(255, 186, 86, 0.34)');
-    outer.addColorStop(0.65, 'rgba(235, 108, 68, 0.10)');
-    outer.addColorStop(1, 'rgba(235, 108, 68, 0)');
-    ctx.fillStyle = outer;
-    ctx.beginPath();
-    ctx.arc(sunX, sunY, sunR * 4.4, 0, Math.PI * 2);
-    ctx.fill();
+    // 1. Sun arcs downward from bright Morning -> Golden Afternoon -> Deep Orange Sunset
+    const sunVis = clamp(1 - (dayProgress - 2.0) / 0.72, 0, 1);
+    if (sunVis > 0.01) {
+      const sunT = clamp(dayProgress / 2.4, 0, 1);
+      const sunX = lerp(width * 0.24, width * 0.56, sunT);
+      const sunY = lerp(rooftopY * 0.24, rooftopY * 0.98, Math.pow(sunT, 1.15));
+      const sunR = Math.min(width, rooftopY) * lerp(0.1, 0.145, sunT);
 
-    // Subtle concentric festival halo rings pulsing gently
-    ctx.strokeStyle = 'rgba(255, 232, 168, 0.13)';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.arc(sunX, sunY, sunR * (1.42 + Math.sin(time * 0.7) * 0.04), 0, Math.PI * 2);
-    ctx.stroke();
+      ctx.save();
+      ctx.globalAlpha = sunVis;
 
-    // Sun disc gradient
-    const disc = ctx.createLinearGradient(sunX, sunY - sunR, sunX, sunY + sunR);
-    disc.addColorStop(0, '#fffce0');
-    disc.addColorStop(0.55, '#ffd166');
-    disc.addColorStop(1, '#f77f3c');
-    ctx.fillStyle = disc;
-    ctx.beginPath();
-    ctx.arc(sunX, sunY, sunR, 0, Math.PI * 2);
-    ctx.fill();
+      const outer = ctx.createRadialGradient(sunX, sunY, sunR * 0.3, sunX, sunY, sunR * 4.6);
+      outer.addColorStop(
+        0,
+        dayProgress < 0.8 ? 'rgba(255, 250, 214, 0.82)' : 'rgba(255, 236, 160, 0.76)'
+      );
+      outer.addColorStop(
+        0.3,
+        dayProgress < 0.8 ? 'rgba(255, 224, 146, 0.34)' : 'rgba(255, 160, 68, 0.42)'
+      );
+      outer.addColorStop(
+        0.65,
+        dayProgress < 0.8 ? 'rgba(135, 206, 250, 0.12)' : 'rgba(235, 86, 48, 0.16)'
+      );
+      outer.addColorStop(1, 'rgba(235, 108, 68, 0)');
+      ctx.fillStyle = outer;
+      ctx.beginPath();
+      ctx.arc(sunX, sunY, sunR * 4.6, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = 'rgba(255, 240, 190, 0.16)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(sunX, sunY, sunR * (1.42 + Math.sin(time * 0.7) * 0.04), 0, Math.PI * 2);
+      ctx.stroke();
+
+      const disc = ctx.createLinearGradient(sunX, sunY - sunR, sunX, sunY + sunR);
+      disc.addColorStop(0, dayProgress < 1.2 ? '#fffef0' : '#ffe8a3');
+      disc.addColorStop(0.55, dayProgress < 1.2 ? '#fde68a' : '#ffaa44');
+      disc.addColorStop(1, dayProgress < 1.2 ? '#fbbf24' : '#ea580c');
+      ctx.fillStyle = disc;
+      ctx.beginPath();
+      ctx.arc(sunX, sunY, sunR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 2. Luminous crescent moon rises gracefully during Night Uttarayan!
+    const moonVis = clamp((dayProgress - 2.1) / 0.72, 0, 1);
+    if (moonVis > 0.01) {
+      const moonX = width * 0.76;
+      const moonY = lerp(rooftopY * 0.42, rooftopY * 0.22, moonVis);
+      const moonR = Math.min(width, rooftopY) * 0.068;
+
+      ctx.save();
+      ctx.globalAlpha = moonVis;
+      const halo = ctx.createRadialGradient(moonX, moonY, moonR * 0.4, moonX, moonY, moonR * 3.8);
+      halo.addColorStop(0, 'rgba(255, 248, 214, 0.48)');
+      halo.addColorStop(0.45, 'rgba(186, 214, 255, 0.18)');
+      halo.addColorStop(1, 'rgba(100, 130, 220, 0)');
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(moonX, moonY, moonR * 3.8, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Crescent silhouette using sky-matched cutout
+      ctx.fillStyle = '#fff9db';
+      ctx.beginPath();
+      ctx.arc(moonX, moonY, moonR, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = mixTimeColor(
+        [
+          [38, 130, 214],
+          [36, 98, 174],
+          [44, 30, 82],
+          [12, 16, 46],
+        ],
+        dayProgress
+      );
+      ctx.beginPath();
+      ctx.arc(moonX + moonR * 0.36, moonY - moonR * 0.18, moonR * 0.84, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
   }
 
   private drawClouds(ctx: CanvasRenderingContext2D, state: RenderState, layer: 0 | 1): void {
-    const { width, wind, time, duskFactor } = state;
+    const { width, wind, time, dayProgress } = state;
     const baseColor =
       layer === 0
-        ? mixRgb([196, 114, 118], [108, 56, 98], duskFactor)
-        : mixRgb([238, 152, 102], [156, 78, 92], duskFactor);
+        ? mixTimeColor(
+            [
+              [236, 245, 255],
+              [246, 220, 184],
+              [162, 80, 96],
+              [42, 40, 76],
+            ],
+            dayProgress
+          )
+        : mixTimeColor(
+            [
+              [255, 253, 248],
+              [255, 226, 176],
+              [218, 114, 78],
+              [58, 48, 86],
+            ],
+            dayProgress
+          );
     const rimColor =
       layer === 0
-        ? mixRgb([255, 212, 156], [244, 148, 108], duskFactor)
-        : mixRgb([255, 232, 178], [250, 172, 112], duskFactor);
+        ? mixTimeColor(
+            [
+              [255, 255, 255],
+              [255, 238, 198],
+              [252, 168, 92],
+              [112, 92, 138],
+            ],
+            dayProgress
+          )
+        : mixTimeColor(
+            [
+              [255, 255, 255],
+              [255, 242, 206],
+              [255, 196, 118],
+              [136, 102, 142],
+            ],
+            dayProgress
+          );
 
     for (const c of this.clouds) {
       if (c.layer !== layer) continue;
@@ -480,10 +648,18 @@ export class Renderer {
   }
 
   private drawFarSkyline(ctx: CanvasRenderingContext2D, state: RenderState): void {
-    const { height, rooftopY, duskFactor } = state;
+    const { height, rooftopY, dayProgress } = state;
     const baseY = rooftopY + 26;
     ctx.save();
-    ctx.fillStyle = mixRgb([122, 54, 78], [58, 28, 62], duskFactor);
+    ctx.fillStyle = mixTimeColor(
+      [
+        [102, 142, 178],
+        [136, 106, 116],
+        [108, 44, 68],
+        [30, 22, 50],
+      ],
+      dayProgress
+    );
 
     for (const b of this.farSkyline) {
       const topY = baseY - b.h;
@@ -518,10 +694,19 @@ export class Renderer {
   }
 
   private drawMidSkyline(ctx: CanvasRenderingContext2D, state: RenderState): void {
-    const { height, rooftopY, duskFactor } = state;
+    const { height, rooftopY, dayProgress } = state;
     const baseY = rooftopY + 34;
+    const bodyFill = mixTimeColor(
+      [
+        [72, 102, 134],
+        [88, 62, 74],
+        [62, 26, 48],
+        [19, 14, 34],
+      ],
+      dayProgress
+    );
     ctx.save();
-    ctx.fillStyle = mixRgb([70, 30, 52], [32, 16, 40], duskFactor);
+    ctx.fillStyle = bodyFill;
 
     for (const b of this.midSkyline) {
       const topY = baseY - b.h;
@@ -535,8 +720,8 @@ export class Renderer {
         ctx.fillRect(b.x + b.w * 0.58, topY - 18, 24, 18);
       }
 
-      // Warm lit Pol apartment windows
-      const winAlpha = clamp(0.32 + duskFactor * 0.56, 0.3, 0.9);
+      // Warm lit Pol apartment windows brighten vividly through Sunset & Night Uttarayan
+      const winAlpha = clamp((dayProgress - 0.85) * 0.45, 0.08, 0.96);
       for (const win of b.windows) {
         if (!win.lit) continue;
         ctx.globalAlpha = winAlpha;
@@ -544,14 +729,23 @@ export class Renderer {
         ctx.fillRect(b.x + win.rx, topY + win.ry, 5, 7);
       }
       ctx.globalAlpha = 1;
-      ctx.fillStyle = mixRgb([70, 30, 52], [32, 16, 40], duskFactor);
+      ctx.fillStyle = bodyFill;
     }
     ctx.restore();
   }
 
   private drawForegroundRooftops(ctx: CanvasRenderingContext2D, state: RenderState): void {
-    const { height, duskFactor, time } = state;
-    const silColor = mixRgb([34, 16, 30], [16, 9, 24], duskFactor);
+    const { height, dayProgress, time } = state;
+    const silColor = mixTimeColor(
+      [
+        [44, 62, 86],
+        [48, 32, 46],
+        [30, 14, 28],
+        [11, 8, 20],
+      ],
+      dayProgress
+    );
+    const nightLightGlow = clamp(0.28 + (dayProgress - 0.4) * 0.34, 0.26, 1.15);
 
     ctx.save();
     ctx.fillStyle = silColor;
@@ -580,7 +774,7 @@ export class Renderer {
       // Warm terrace doorway / window glow
       for (const win of roof.windows) {
         ctx.fillStyle = win.warm;
-        ctx.globalAlpha = 0.58 + duskFactor * 0.3;
+        ctx.globalAlpha = clamp(0.24 + dayProgress * 0.26, 0.2, 0.96);
         ctx.fillRect(roof.x + win.rx, topY + win.ry, 8, 11);
       }
       ctx.globalAlpha = 1;
@@ -606,7 +800,7 @@ export class Renderer {
         // Festive pennant triangle on alternate points
         if (i % 2 === 1) {
           ctx.fillStyle = i % 4 === 1 ? '#f59e0b' : '#e11d48';
-          ctx.globalAlpha = 0.76;
+          ctx.globalAlpha = 0.78;
           ctx.beginPath();
           ctx.moveTo(bx - 4, by);
           ctx.lineTo(bx + 4, by);
@@ -616,20 +810,21 @@ export class Renderer {
           ctx.globalAlpha = 1;
         }
 
-        // Glowing warm fairy bulb
-        const twinkle = 0.65 + 0.35 * Math.sin(time * 3.4 + sl.phase + i * 1.3);
-        const halo = ctx.createRadialGradient(bx, by + 1, 0.5, bx, by + 1, 9.5);
-        halo.addColorStop(0, `rgba(255, 240, 175, ${0.85 * twinkle})`);
-        halo.addColorStop(0.45, `rgba(255, 172, 68, ${0.38 * twinkle})`);
+        // Glowing warm fairy bulb shines vibrantly during Sunset & Night Uttarayan
+        const twinkle = 0.65 + 0.35 * Math.sin(time * 3.6 + sl.phase + i * 1.3);
+        const haloR = 8 + nightLightGlow * 7;
+        const halo = ctx.createRadialGradient(bx, by + 1, 0.5, bx, by + 1, haloR);
+        halo.addColorStop(0, `rgba(255, 240, 175, ${Math.min(1, 0.78 * nightLightGlow) * twinkle})`);
+        halo.addColorStop(0.45, `rgba(255, 172, 68, ${Math.min(0.65, 0.42 * nightLightGlow) * twinkle})`);
         halo.addColorStop(1, 'rgba(255, 140, 40, 0)');
         ctx.fillStyle = halo;
         ctx.beginPath();
-        ctx.arc(bx, by + 1, 9.5, 0, Math.PI * 2);
+        ctx.arc(bx, by + 1, haloR, 0, Math.PI * 2);
         ctx.fill();
 
-        ctx.fillStyle = '#fff9db';
+        ctx.fillStyle = dayProgress > 1.5 ? '#fffdf0' : '#ffefbc';
         ctx.beginPath();
-        ctx.arc(bx, by + 1, 2.0, 0, Math.PI * 2);
+        ctx.arc(bx, by + 1, dayProgress > 2.2 ? 2.6 : 2.0, 0, Math.PI * 2);
         ctx.fill();
       }
     }
@@ -706,7 +901,9 @@ export class Renderer {
     ctx: CanvasRenderingContext2D,
     kite: Kite,
     time: number,
-    isPlayer: boolean
+    isPlayer: boolean,
+    unbreakableActive: boolean,
+    windBoostActive: boolean
   ): void {
     const pts = kite.stringPoints;
     if (pts.length < 2) return;
@@ -730,8 +927,24 @@ export class Renderer {
     const tensionNorm = kite.tension / 100;
 
     if (isPlayer) {
-      const isDanger = tensionNorm > 0.8;
-      if (isDanger) {
+      if (unbreakableActive) {
+        // Golden Firki unbreakable shield aura — radiant pulsing white-gold blade!
+        const pulse = 0.8 + 0.2 * Math.sin(time * 22);
+        buildPath();
+        ctx.strokeStyle = `rgba(253, 224, 71, ${0.85 * pulse})`;
+        ctx.lineWidth = 11.5;
+        ctx.stroke();
+
+        buildPath();
+        ctx.strokeStyle = 'rgba(255, 251, 235, 0.96)';
+        ctx.lineWidth = 4.2;
+        ctx.stroke();
+
+        buildPath();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2.0;
+        ctx.stroke();
+      } else if (tensionNorm > 0.8) {
         // Flashing red warning strobe above 80% tension (even while cooling down!).
         const flash = 0.5 + 0.5 * Math.sin(time * 28);
         const strobe = flash > 0.45 ? 1 : 0.25;
@@ -749,20 +962,24 @@ export class Renderer {
         ctx.strokeStyle = flash > 0.5 ? '#ffffff' : '#fecaca';
         ctx.lineWidth = 1.9;
         ctx.stroke();
-      } else if (kite.isKheench || tensionNorm > 0.22) {
-        // Progressive golden glow intensifies smoothly as Tension climbs toward 80%.
+      } else if (kite.isKheench || tensionNorm > 0.22 || windBoostActive) {
+        // Progressive golden glow intensifies smoothly as Tension climbs (cyan shimmer on Wind Gust!).
         const charge = clamp(tensionNorm / 0.8, 0, 1);
-        const heatAlpha = kite.isKheench ? 0.55 + charge * 0.36 : charge * 0.52;
+        const heatAlpha = kite.isKheench ? 0.55 + charge * 0.36 : Math.max(charge * 0.52, windBoostActive ? 0.45 : 0);
         const g = Math.round(lerp(205, 138, charge * charge));
         const b = Math.round(lerp(56, 20, charge));
 
         buildPath();
-        ctx.strokeStyle = `rgba(255, ${g}, ${b}, ${heatAlpha * 0.52})`;
+        ctx.strokeStyle = windBoostActive && charge < 0.45
+          ? `rgba(56, 189, 248, ${heatAlpha * 0.62})`
+          : `rgba(255, ${g}, ${b}, ${heatAlpha * 0.52})`;
         ctx.lineWidth = 6.2 + charge * 6.0;
         ctx.stroke();
 
         buildPath();
-        ctx.strokeStyle = `rgba(253, ${Math.round(lerp(224, 170, charge))}, ${Math.round(lerp(71, 36, charge))}, ${Math.min(0.95, heatAlpha + 0.16)})`;
+        ctx.strokeStyle = windBoostActive && charge < 0.45
+          ? 'rgba(186, 230, 253, 0.92)'
+          : `rgba(253, ${Math.round(lerp(224, 170, charge))}, ${Math.round(lerp(71, 36, charge))}, ${Math.min(0.95, heatAlpha + 0.16)})`;
         ctx.lineWidth = 3.0 + charge * 2.0;
         ctx.stroke();
 
@@ -814,7 +1031,13 @@ export class Renderer {
     ctx.restore();
   }
 
-  private drawKite(ctx: CanvasRenderingContext2D, kite: Kite, time: number): void {
+  private drawKite(
+    ctx: CanvasRenderingContext2D,
+    kite: Kite,
+    time: number,
+    unbreakableActive = false,
+    windBoostActive = false
+  ): void {
     ctx.save();
     ctx.globalAlpha = kite.alpha * (kite.spawnProtection > 1.2 ? 0.72 : 1);
 
@@ -832,28 +1055,55 @@ export class Renderer {
     const topY = -s * 0.92;
     const botY = s * 0.98;
 
-    // Boss sovereign golden halo aura
+    // Golden Tukkal radiant aura halo
     if (kite.kind === 'boss') {
-      const aura = ctx.createRadialGradient(0, 0, s * 0.35, 0, 0, s * 1.9);
-      aura.addColorStop(0, 'rgba(253, 224, 71, 0.42)');
-      aura.addColorStop(0.6, 'rgba(245, 158, 11, 0.16)');
+      const aura = ctx.createRadialGradient(0, 0, s * 0.35, 0, 0, s * 2.15);
+      aura.addColorStop(0, 'rgba(254, 240, 138, 0.52)');
+      aura.addColorStop(0.55, 'rgba(245, 158, 11, 0.22)');
       aura.addColorStop(1, 'rgba(245, 158, 11, 0)');
       ctx.fillStyle = aura;
       ctx.beginPath();
-      ctx.arc(0, 0, s * 1.9, 0, Math.PI * 2);
+      ctx.arc(0, 0, s * 2.15, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // Player subtle halo so it stays unmistakably readable during crowded clashes
+    // Player subtle halo + active Golden Firki / Wind Gust power-up auras
     if (kite.kind === 'player') {
-      const glowR = kite.isKheench ? s * 1.65 : s * 1.28;
-      const aura = ctx.createRadialGradient(0, 0, s * 0.25, 0, 0, glowR);
-      aura.addColorStop(0, kite.isKheench ? 'rgba(251, 191, 36, 0.42)' : 'rgba(56, 189, 248, 0.24)');
-      aura.addColorStop(1, 'rgba(56, 189, 248, 0)');
-      ctx.fillStyle = aura;
-      ctx.beginPath();
-      ctx.arc(0, 0, glowR, 0, Math.PI * 2);
-      ctx.fill();
+      if (unbreakableActive) {
+        const shieldR = s * (1.7 + Math.sin(time * 16) * 0.08);
+        const aura = ctx.createRadialGradient(0, 0, s * 0.3, 0, 0, shieldR);
+        aura.addColorStop(0, 'rgba(254, 249, 195, 0.62)');
+        aura.addColorStop(0.6, 'rgba(251, 191, 36, 0.24)');
+        aura.addColorStop(1, 'rgba(251, 191, 36, 0)');
+        ctx.fillStyle = aura;
+        ctx.beginPath();
+        ctx.arc(0, 0, shieldR, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = 'rgba(253, 224, 71, 0.85)';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.arc(0, 0, s * 1.32, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (windBoostActive) {
+        const aura = ctx.createRadialGradient(0, 0, s * 0.25, 0, 0, s * 1.75);
+        aura.addColorStop(0, 'rgba(125, 211, 252, 0.48)');
+        aura.addColorStop(0.6, 'rgba(56, 189, 248, 0.18)');
+        aura.addColorStop(1, 'rgba(56, 189, 248, 0)');
+        ctx.fillStyle = aura;
+        ctx.beginPath();
+        ctx.arc(0, 0, s * 1.75, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        const glowR = kite.isKheench ? s * 1.65 : s * 1.28;
+        const aura = ctx.createRadialGradient(0, 0, s * 0.25, 0, 0, glowR);
+        aura.addColorStop(0, kite.isKheench ? 'rgba(251, 191, 36, 0.42)' : 'rgba(56, 189, 248, 0.24)');
+        aura.addColorStop(1, 'rgba(56, 189, 248, 0)');
+        ctx.fillStyle = aura;
+        ctx.beginPath();
+        ctx.arc(0, 0, glowR, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
 
     // Lower traditional triangular paper skirt (puch)
@@ -1118,6 +1368,93 @@ export class Renderer {
     ctx.lineTo(6, 3.5);
     ctx.closePath();
     ctx.fill();
+    ctx.restore();
+  }
+
+  /** Draws collectible Golden Firki (wooden spool) and Wind Gust vortex drifting in the wind. */
+  private drawPowerUp(ctx: CanvasRenderingContext2D, pu: PowerUp, time: number): void {
+    const bob = Math.sin(time * 5.2 + pu.phase) * 0.08;
+    const pulse = 0.86 + 0.14 * Math.sin(time * 6.5 + pu.phase);
+
+    ctx.save();
+    ctx.translate(pu.x, pu.y);
+
+    if (pu.type === 'firki') {
+      // Shimmering Golden Firki aura
+      const aura = ctx.createRadialGradient(0, 0, 4, 0, 0, 38 * pulse);
+      aura.addColorStop(0, 'rgba(254, 249, 195, 0.92)');
+      aura.addColorStop(0.45, 'rgba(251, 191, 36, 0.44)');
+      aura.addColorStop(1, 'rgba(245, 158, 11, 0)');
+      ctx.fillStyle = aura;
+      ctx.beginPath();
+      ctx.arc(0, 0, 38 * pulse, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Rotating wooden spool silhouette with wound glowing gold manjha
+      ctx.rotate(time * 1.4 + bob);
+      ctx.strokeStyle = '#78350f';
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.moveTo(0, -17);
+      ctx.lineTo(0, 17);
+      ctx.stroke();
+
+      // Wound golden manjha cylinder
+      ctx.fillStyle = '#fbbf24';
+      ctx.strokeStyle = '#fffbeb';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.roundRect(-8, -9, 16, 18, 4);
+      ctx.fill();
+      ctx.stroke();
+
+      // Diagonal wound string lines
+      ctx.strokeStyle = '#fef08a';
+      ctx.lineWidth = 1.1;
+      for (let y = -6; y <= 6; y += 4) {
+        ctx.beginPath();
+        ctx.moveTo(-7, y);
+        ctx.lineTo(7, y + 2);
+        ctx.stroke();
+      }
+
+      // Flanged top & bottom spool discs
+      ctx.fillStyle = '#92400e';
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.roundRect(-11, -12, 22, 4, 2);
+      ctx.roundRect(-11, 8, 22, 4, 2);
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      // Wind Gust swirling turquoise-ivory vortex orb
+      const aura = ctx.createRadialGradient(0, 0, 4, 0, 0, 36 * pulse);
+      aura.addColorStop(0, 'rgba(224, 242, 254, 0.92)');
+      aura.addColorStop(0.5, 'rgba(56, 189, 248, 0.42)');
+      aura.addColorStop(1, 'rgba(14, 165, 233, 0)');
+      ctx.fillStyle = aura;
+      ctx.beginPath();
+      ctx.arc(0, 0, 36 * pulse, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.rotate(time * 2.8);
+      ctx.strokeStyle = '#e0f2fe';
+      ctx.lineWidth = 2.6;
+      ctx.lineCap = 'round';
+      for (let i = 0; i < 3; i++) {
+        ctx.rotate((Math.PI * 2) / 3);
+        ctx.beginPath();
+        ctx.arc(0, 0, 12.5, -0.45, 1.35);
+        ctx.stroke();
+      }
+
+      ctx.fillStyle = '#fff';
+      ctx.beginPath();
+      ctx.arc(0, 0, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
     ctx.restore();
   }
 

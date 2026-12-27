@@ -44,7 +44,7 @@ export const PLAYER_PALETTE: KitePalette = {
 
 const DRIFTER_PALETTES: KitePalette[] = [
   {
-    name: 'Emerald Tukkal',
+    name: 'Emerald Patang',
     primary: '#168a63',
     secondary: '#fde047',
     accent: '#ffffff',
@@ -66,7 +66,7 @@ const DRIFTER_PALETTES: KitePalette[] = [
     glow: '#a78bfa',
   },
   {
-    name: 'Kesar Mint',
+    name: 'Kesar Patang',
     primary: '#0f766e',
     secondary: '#fb7185',
     accent: '#fef9c3',
@@ -80,31 +80,31 @@ const DRIFTER_PALETTES: KitePalette[] = [
 
 const CUTTER_PALETTES: KitePalette[] = [
   {
-    name: 'Agnibaaz',
+    name: 'Red-Black Fighter',
     primary: '#c81e3a',
-    secondary: '#1e1b2e',
+    secondary: '#181422',
     accent: '#fbbf24',
     trim: '#fecdd3',
     tailA: '#ef4444',
-    tailB: '#1e1b2e',
+    tailB: '#181422',
     outline: '#4c0519',
     glow: '#fb7185',
   },
   {
-    name: 'Rani Fighter',
-    primary: '#be185d',
-    secondary: '#251a40',
+    name: 'Obsidian Fighter',
+    primary: '#991b1b',
+    secondary: '#111827',
     accent: '#facc15',
-    trim: '#fbcfe8',
-    tailA: '#ec4899',
-    tailB: '#f59e0b',
-    outline: '#500724',
-    glow: '#f472b6',
+    trim: '#fecaca',
+    tailA: '#dc2626',
+    tailB: '#111827',
+    outline: '#450a0a',
+    glow: '#f87171',
   },
 ];
 
 const BOSS_PALETTE: KitePalette = {
-  name: 'Maharaja Swarna',
+  name: 'Golden Tukkal',
   primary: '#f59e0b',
   secondary: '#312e81',
   accent: '#fef08a',
@@ -379,7 +379,7 @@ export class Kite {
     this.vel.y += 45;
   }
 
-  /** Updates player or rival physics given target steering & Kheench hold. */
+  /** Updates player or rival physics given target steering, Kheench hold & optional power-up buffs. */
   public update(
     dt: number,
     time: number,
@@ -389,7 +389,8 @@ export class Kite {
     wind: WindState,
     targetX: number,
     targetY: number,
-    wantKheench: boolean
+    wantKheench: boolean,
+    buffs?: { unbreakable?: boolean; speedBoost?: number }
   ): { snappedFromTension: boolean } {
     this.clashHeat = Math.max(0, this.clashHeat - dt * 4.5);
     this.spawnProtection = Math.max(0, this.spawnProtection - dt);
@@ -449,8 +450,11 @@ export class Kite {
       this.isKheench = wantKheench;
     }
 
-    // Update Tension Meter
-    if (this.isKheench) {
+    // Update Tension Meter (Golden Firki keeps player tension frozen at 0% & unbreakable!)
+    const isUnbreakable = Boolean(buffs?.unbreakable && this.kind === 'player');
+    if (isUnbreakable) {
+      this.tension = 0;
+    } else if (this.isKheench) {
       // Climbing rate accelerates slightly above 75% to create suspense.
       const baseRate = this.kind === 'player' ? 30 : this.kind === 'boss' ? 18 : 23;
       const overheatBonus = this.tension > 75 ? (this.tension - 75) * 0.45 : 0;
@@ -484,14 +488,15 @@ export class Kite {
     const dist = Math.hypot(dx, dy);
 
     const isStunned = this.stunTimer > 0;
+    const speedMult = buffs?.speedBoost ?? 1;
     const baseMaxSpeed =
-      this.kind === 'player'
+      (this.kind === 'player'
         ? (this.isKheench ? 455 : 295)
         : this.kind === 'boss'
           ? (this.isKheench ? 350 : 215)
           : this.kind === 'cutter'
             ? (this.isKheench ? 320 : 195)
-            : (this.isKheench ? 265 : 175);
+            : (this.isKheench ? 265 : 175)) * speedMult;
 
     const desiredSpeed = Math.min(baseMaxSpeed, dist * (this.isKheench ? 6.2 : 4.2));
     let desiredVx = dist > 1 ? (dx / dist) * desiredSpeed : 0;
@@ -821,5 +826,52 @@ export class BirdFlock {
       }
     }
     return null;
+  }
+}
+
+export type PowerUpType = 'firki' | 'gust';
+
+/** Drifting collectible festival power-ups borne across the sky by Uttarayan winds. */
+export class PowerUp {
+  public readonly type: PowerUpType;
+  public x: number;
+  public y: number;
+  public readonly radius = 22;
+  public readonly phase: number;
+  private readonly driftSpeedX: number;
+  private readonly baseY: number;
+  public age = 0;
+  public active = true;
+
+  constructor(type: PowerUpType, width: number, rooftopY: number, wind: WindState) {
+    this.type = type;
+    const fromLeft = wind.vector.x >= 0 ? true : false;
+    this.x = fromLeft ? -48 : width + 48;
+    const minY = 110;
+    const maxY = Math.max(minY + 120, rooftopY - 175);
+    this.baseY = minY + Math.random() * (maxY - minY);
+    this.y = this.baseY;
+    this.phase = Math.random() * Math.PI * 2;
+    this.driftSpeedX = (fromLeft ? 1 : -1) * (58 + Math.random() * 26);
+  }
+
+  public update(dt: number, width: number, rooftopY: number, wind: WindState): void {
+    this.age += dt;
+    this.x += (this.driftSpeedX + wind.vector.x * 0.45) * dt;
+    this.y = clamp(
+      this.baseY + Math.sin(this.age * 2.1 + this.phase) * 34 + wind.vector.y * 0.12,
+      86,
+      Math.max(120, rooftopY - 135)
+    );
+
+    if (this.x < -120 || this.x > width + 120 || this.age > 24) {
+      this.active = false;
+    }
+  }
+
+  public checkCollect(pos: Vec2, hitRadius: number): boolean {
+    if (!this.active) return false;
+    const d = Math.hypot(pos.x - this.x, pos.y - this.y);
+    return d < this.radius + hitRadius + 14;
   }
 }

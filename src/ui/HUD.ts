@@ -24,6 +24,7 @@ export const UTTARAYAN_FACTS: string[] = [
 
 export interface HUDCallbacks {
   onPlay: () => void;
+  onTutorialConfirm: () => void;
   onPauseToggle: () => void;
   onResume: () => void;
   onRestart: () => void;
@@ -37,10 +38,13 @@ export interface HUDUpdateData {
   streak: number;
   streakTimerRatio: number;
   wave: number;
+  timeOfDayLabel: 'MORNING' | 'AFTERNOON' | 'SUNSET' | 'NIGHT';
   kitesCut: number;
   tension: number;
   isKheench: boolean;
   isStunned: boolean;
+  unbreakableRatio: number;
+  windBoostRatio: number;
   wind: WindState;
   muted: boolean;
 }
@@ -67,9 +71,14 @@ export class HUD {
   // Dynamic HUD element references
   private scoreEl!: HTMLElement;
   private waveEl!: HTMLElement;
+  private todEl!: HTMLElement;
   private streakBox!: HTMLElement;
   private streakVal!: HTMLElement;
   private streakFill!: HTMLElement;
+  private firkiPillEl!: HTMLElement;
+  private firkiFillEl!: HTMLElement;
+  private gustPillEl!: HTMLElement;
+  private gustFillEl!: HTMLElement;
   private windArrowEl!: HTMLElement;
   private windSpeedEl!: HTMLElement;
   private windArcEl!: SVGCircleElement;
@@ -119,10 +128,21 @@ export class HUD {
             <span class="hud-value" id="hud-score">0</span>
           </div>
           <div class="hud-pill hud-wave-pill" id="hud-wave">WAVE 1</div>
+          <div class="hud-pill hud-time-pill" id="hud-tod" data-phase="MORNING">MORNING</div>
           <div class="hud-streak" id="hud-streak" data-active="false">
             <span class="hud-streak-label">STREAK</span>
             <span class="hud-streak-val" id="hud-streak-val">×1</span>
             <div class="hud-streak-track"><div class="hud-streak-fill" id="hud-streak-fill"></div></div>
+          </div>
+          <div class="powerup-strip" aria-live="polite">
+            <div class="powerup-pill pu-firki" id="hud-pu-firki" data-active="false">
+              <span>GOLDEN FIRKI</span>
+              <div class="pu-track"><div class="pu-fill" id="hud-pu-firki-fill"></div></div>
+            </div>
+            <div class="powerup-pill pu-gust" id="hud-pu-gust" data-active="false">
+              <span>WIND GUST</span>
+              <div class="pu-track"><div class="pu-fill" id="hud-pu-gust-fill"></div></div>
+            </div>
           </div>
         </div>
 
@@ -277,14 +297,16 @@ export class HUD {
 
         <div class="controls-row-list">
           <div class="ctrl-chip"><strong>Steer</strong> Mouse / Touch Drag or Arrow Keys / WASD</div>
-          <div class="ctrl-chip"><strong>Pench Clash</strong> Higher Active Tension + Speed slices opponent</div>
-          <div class="ctrl-chip"><strong>Birds</strong> Dodge flocks or get briefly stunned</div>
-          <div class="ctrl-chip"><strong>Boss Kite</strong> Golden Maharaja Kite = <strong>3× Points</strong></div>
-          <div class="ctrl-chip"><strong>Shortcuts</strong> <code>P</code> / <code>Esc</code> Pause · <code>M</code> Mute</div>
+          <div class="ctrl-chip"><strong>Patang</strong> Colorful diamond kite — dodges fast</div>
+          <div class="ctrl-chip"><strong>Fighter</strong> Red/Black kite — chases your string for <em>Pench</em></div>
+          <div class="ctrl-chip"><strong>Golden Tukkal</strong> Rare glowing kite = <strong>3× Points</strong></div>
+          <div class="ctrl-chip"><strong>Golden Firki</strong> Tension → 0% + 5s unbreakable string</div>
+          <div class="ctrl-chip"><strong>Wind Gust</strong> Speed &amp; cutting-power boost</div>
+          <div class="ctrl-chip"><strong>Birds</strong> Dodge flocks · <code>P</code>/<code>Esc</code> Pause · <code>M</code> Mute</div>
         </div>
 
         <div class="modal-footer">
-          <button class="btn-primary" id="btn-controls-ready">Got It — Fly!</button>
+          <button class="btn-primary" id="btn-controls-ready">Got It — Let's Fly!</button>
         </div>
       </div>
     `;
@@ -347,9 +369,14 @@ export class HUD {
     // Bind dynamic refs
     this.scoreEl = this.requireEl('hud-score');
     this.waveEl = this.requireEl('hud-wave');
+    this.todEl = this.requireEl('hud-tod');
     this.streakBox = this.requireEl('hud-streak');
     this.streakVal = this.requireEl('hud-streak-val');
     this.streakFill = this.requireEl('hud-streak-fill');
+    this.firkiPillEl = this.requireEl('hud-pu-firki');
+    this.firkiFillEl = this.requireEl('hud-pu-firki-fill');
+    this.gustPillEl = this.requireEl('hud-pu-gust');
+    this.gustFillEl = this.requireEl('hud-pu-gust-fill');
     this.windArrowEl = this.requireEl('hud-wind-arrow');
     this.windSpeedEl = this.requireEl('hud-wind-speed');
     this.windArcEl = document.getElementById('hud-wind-arc') as unknown as SVGCircleElement;
@@ -374,7 +401,7 @@ export class HUD {
     this.requireEl('btn-controls-ready').addEventListener('click', () => {
       this.setControlsOpen(false);
       if (this.activeScreen === 'MENU') {
-        this.callbacks.onPlay();
+        this.callbacks.onTutorialConfirm();
       }
     });
 
@@ -448,6 +475,10 @@ export class HUD {
     this.pauseOverlay.classList.toggle('is-obscured', open && this.activeScreen === 'PAUSED');
   }
 
+  public openTutorial(): void {
+    this.setControlsOpen(true);
+  }
+
   public setScreen(screen: GameScreen, highScore: number): void {
     this.activeScreen = screen;
     this.menuHighScoreEl.textContent = highScore.toLocaleString();
@@ -511,6 +542,22 @@ export class HUD {
 
     this.scoreEl.textContent = data.score.toLocaleString();
     this.waveEl.textContent = `WAVE ${data.wave}`;
+    this.todEl.textContent = data.timeOfDayLabel;
+    this.todEl.dataset.phase = data.timeOfDayLabel;
+
+    // Active power-up countdown badges
+    if (data.unbreakableRatio > 0) {
+      this.firkiPillEl.dataset.active = 'true';
+      this.firkiFillEl.style.width = `${Math.round(data.unbreakableRatio * 100)}%`;
+    } else {
+      this.firkiPillEl.dataset.active = 'false';
+    }
+    if (data.windBoostRatio > 0) {
+      this.gustPillEl.dataset.active = 'true';
+      this.gustFillEl.style.width = `${Math.round(data.windBoostRatio * 100)}%`;
+    } else {
+      this.gustPillEl.dataset.active = 'false';
+    }
 
     // Cut Streak indicator
     if (data.streak >= 2) {
@@ -537,7 +584,10 @@ export class HUD {
     this.tensionBarEl.style.width = `${pct}%`;
     this.tensionPctEl.textContent = `${pct}%`;
 
-    if (data.isStunned) {
+    if (data.unbreakableRatio > 0) {
+      this.tensionWrapEl.dataset.state = 'unbreakable';
+      this.tensionModeEl.textContent = 'GOLDEN FIRKI · UNBREAKABLE';
+    } else if (data.isStunned) {
       this.tensionWrapEl.dataset.state = 'stunned';
       this.tensionModeEl.textContent = 'BIRD STUN · RECOVERING';
     } else if (data.tension >= 80) {
@@ -545,10 +595,10 @@ export class HUD {
       this.tensionModeEl.textContent = data.isKheench ? 'OVERLOAD · RELEASE!' : 'WARNING · COOLING';
     } else if (data.isKheench) {
       this.tensionWrapEl.dataset.state = 'kheench';
-      this.tensionModeEl.textContent = 'KHEENCH · PULLING';
+      this.tensionModeEl.textContent = data.windBoostRatio > 0 ? 'KHEENCH · WIND BOOST!' : 'KHEENCH · PULLING';
     } else {
       this.tensionWrapEl.dataset.state = 'dheel';
-      this.tensionModeEl.textContent = 'DHEEL · SLACK';
+      this.tensionModeEl.textContent = data.windBoostRatio > 0 ? 'DHEEL · GUST BOOST' : 'DHEEL · SLACK';
     }
 
     this.setMuted(data.muted);

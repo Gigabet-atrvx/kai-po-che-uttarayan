@@ -178,6 +178,44 @@ export class ParticleSystem {
     });
   }
 
+  /** Spits shimmering golden embers trailing behind the rare Golden Tukkal kite. */
+  public emitGoldenTrail(x: number, y: number, wind: WindState): void {
+    const palette = ['#ffffff', '#fef08a', '#fbbf24', '#f59e0b'];
+    this.sparks.push({
+      x: x + (Math.random() - 0.5) * 14,
+      y: y + (Math.random() - 0.5) * 14,
+      vx: wind.vector.x * 0.25 + (Math.random() - 0.5) * 32,
+      vy: 14 + Math.random() * 24,
+      life: 0,
+      maxLife: 0.42 + Math.random() * 0.34,
+      size: 2.0 + Math.random() * 2.2,
+      color: palette[Math.floor(Math.random() * palette.length)],
+    });
+  }
+
+  /** Crisp celebratory pickup sparkle burst for Golden Firki or Wind Gust power-ups. */
+  public emitPowerUpBurst(x: number, y: number, type: 'firki' | 'gust'): void {
+    const palette =
+      type === 'firki'
+        ? ['#ffffff', '#fef08a', '#fbbf24', '#f59e0b']
+        : ['#ffffff', '#e0f2fe', '#7dd3fc', '#38bdf8', '#2dd4bf'];
+    this.emitShockwave(x, y, type === 'firki' ? '#fde047' : '#7dd3fc', 96);
+    for (let i = 0; i < 20; i++) {
+      const ang = (i / 20) * Math.PI * 2 + Math.random() * 0.2;
+      const speed = 90 + Math.random() * 195;
+      this.sparks.push({
+        x,
+        y,
+        vx: Math.cos(ang) * speed,
+        vy: Math.sin(ang) * speed,
+        life: 0,
+        maxLife: 0.28 + Math.random() * 0.28,
+        size: 2.2 + Math.random() * 2.5,
+        color: palette[Math.floor(Math.random() * palette.length)],
+      });
+    }
+  }
+
   /** Emits an expanding shockwave ring right at a string snap/cut point. */
   public emitShockwave(x: number, y: number, color = '#fde047', maxRadius = 86): void {
     this.shockwaves.push({
@@ -265,7 +303,11 @@ export class ParticleSystem {
     });
   }
 
-  public update(dt: number, wind: WindState, duskFactor: number): void {
+  /**
+   * Updates sky streaks, particles & rising sky lanterns (Tukkals).
+   * `nightFactor` [0..1] scales up glowing Tukkal count vividly during Night Uttarayan.
+   */
+  public update(dt: number, wind: WindState, nightFactor: number): void {
     // Wind streaks
     for (const s of this.windStreaks) {
       s.x += wind.vector.x * s.speedScale * dt;
@@ -277,17 +319,18 @@ export class ParticleSystem {
       else if (s.y > this.height * 0.82) s.y = -30;
     }
 
-    // Rising sky lanterns (tukkal) appear gracefully as sunset deepens into dusk.
+    // Rising sky lanterns (Tukkals) illuminate the sky as sunset deepens into Night Uttarayan.
     this.lanternSpawnTimer -= dt;
-    if (duskFactor > 0.22 && this.lanterns.length < Math.floor(3 + duskFactor * 6) && this.lanternSpawnTimer <= 0) {
-      this.lanternSpawnTimer = 2.6 + Math.random() * 3.5;
+    const maxLanterns = nightFactor > 0.1 ? Math.floor(4 + nightFactor * 16) : 0;
+    if (maxLanterns > 0 && this.lanterns.length < maxLanterns && this.lanternSpawnTimer <= 0) {
+      this.lanternSpawnTimer = Math.max(0.55, 2.4 - nightFactor * 1.7) + Math.random() * 0.9;
       this.lanterns.push({
         x: Math.random() * this.width,
-        y: this.height * 0.84,
-        speedY: 16 + Math.random() * 14,
-        size: 5 + Math.random() * 5,
+        y: this.height * 0.86,
+        speedY: 16 + Math.random() * 18,
+        size: 5 + Math.random() * (4.5 + nightFactor * 3.5),
         phase: Math.random() * Math.PI * 2,
-        glow: Math.random() < 0.5 ? '#ffcf6b' : '#ff9f43',
+        glow: Math.random() < 0.55 ? '#ffcf6b' : '#ff9f43',
       });
     }
     for (let i = this.lanterns.length - 1; i >= 0; i--) {

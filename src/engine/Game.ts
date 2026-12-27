@@ -7,7 +7,7 @@
  */
 
 import { SoundManager } from '../audio/SoundManager.ts';
-import { BirdFlock, Kite, type KiteKind } from '../entities/Kite.ts';
+import { BirdFlock, Kite, PowerUp, type KiteKind, type PowerUpType } from '../entities/Kite.ts';
 import { ParticleSystem } from '../entities/ParticleSystem.ts';
 import { HUD, type GameScreen } from '../ui/HUD.ts';
 import { Renderer } from '../ui/Renderer.ts';
@@ -23,8 +23,13 @@ import {
 } from './Physics.ts';
 
 const HIGHSCORE_STORAGE_KEY = 'kaipoche_highscore_v1';
+const TUTORIAL_STORAGE_KEY = 'kaipoche_tutorial_seen_v1';
 const STREAK_WINDOW_SEC = 11.0;
 const QUICK_CUT_SEC = 6.5;
+const GOLDEN_FIRKI_DURATION = 5.0;
+const WIND_GUST_DURATION = 6.0;
+
+type TimeOfDayLabel = 'MORNING' | 'AFTERNOON' | 'SUNSET' | 'NIGHT';
 
 export class Game {
   private readonly canvas: HTMLCanvasElement;
@@ -41,15 +46,24 @@ export class Game {
 
   private state: GameScreen = 'MENU';
   private time = 0;
-  private duskFactor = 0;
+  /** 0 Morning -> 1 Afternoon -> 2 Sunset -> 3 Night Uttarayan. */
+  private dayProgress = 1.65;
+  private lastDayPhase: TimeOfDayLabel = 'MORNING';
   private wind: WindState = createWindState();
 
   private player: Kite | null = null;
   private rivals: Kite[] = [];
   private cutKites: Kite[] = [];
   private birds: BirdFlock[] = [];
+  private powerUps: PowerUp[] = [];
   private activeClashes: { point: Vec2; winning: boolean; intensity: number }[] = [];
   private clashProgress = new Map<number, number>();
+
+  // Active collectible buff timers
+  private unbreakableTimer = 0;
+  private windBoostTimer = 0;
+  private powerUpSpawnTimer = 8.5;
+  private goldenTrailCooldown = 0;
 
   // Progression & Scoring
   private score = 0;
@@ -97,6 +111,16 @@ export class Game {
       onPlay: () => {
         this.sound.unlock();
         this.sound.playClick();
+        if (!this.hasSeenTutorial()) {
+          this.hud.openTutorial();
+          return;
+        }
+        this.startNewRun();
+      },
+      onTutorialConfirm: () => {
+        this.sound.unlock();
+        this.sound.playClick();
+        this.markTutorialSeen();
         this.startNewRun();
       },
       onPauseToggle: () => {
@@ -151,6 +175,36 @@ export class Game {
     } catch {
       // Ignore storage restrictions.
     }
+  }
+
+  private hasSeenTutorial(): boolean {
+    try {
+      return localStorage.getItem(TUTORIAL_STORAGE_KEY) === 'true';
+    } catch {
+      return true;
+    }
+  }
+
+  private markTutorialSeen(): void {
+    try {
+      localStorage.setItem(TUTORIAL_STORAGE_KEY, 'true');
+    } catch {
+      // Ignore storage restrictions.
+    }
+  }
+
+  private getTimeOfDayTarget(score: number): number {
+    if (score >= 1650) return 3.0;
+    if (score >= 950) return 2.0 + clamp((score - 950) / 700, 0, 1);
+    if (score >= 400) return 1.0 + clamp((score - 400) / 550, 0, 1);
+    return clamp(score / 400, 0, 1);
+  }
+
+  private getTimeOfDayLabel(progress: number): TimeOfDayLabel {
+    if (progress < 0.72) return 'MORNING';
+    if (progress < 1.55) return 'AFTERNOON';
+    if (progress < 2.38) return 'SUNSET';
+    return 'NIGHT';
   }
 
   public resize(): void {
@@ -267,6 +321,10 @@ export class Game {
       if (this.state === 'MENU' && !this.hud.isControlsOpen() && (code === 'Enter' || code === 'Space') && !e.repeat) {
         this.sound.unlock();
         this.sound.playClick();
+        if (!this.hasSeenTutorial()) {
+          this.hud.openTutorial();
+          return;
+        }
         this.startNewRun();
         return;
       }
@@ -315,8 +373,12 @@ export class Game {
     this.clashProgress.clear();
     this.cutKites = [];
     this.birds = [];
+    this.powerUps = [];
+    this.unbreakableTimer = 0;
+    this.windBoostTimer = 0;
     this.wind = createWindState();
-    this.duskFactor = 0.08;
+    this.dayProgress = 1.65;
+    this.lastDayPhase = 'SUNSET';
 
     // Populate lively autonomous kites across the Ahmedabad sunset title screen.
     this.player = new Kite(
@@ -336,6 +398,7 @@ export class Game {
   }
 
   private startNewRun(): void {
+    this.markTutorialSeen();
     this.state = 'PLAYING';
     this.resetInputFlags();
     this.particles.clearCombatEffects();
@@ -344,6 +407,7 @@ export class Game {
     this.cutKites = [];
     this.rivals = [];
     this.birds = [];
+    this.powerUps = [];
 
     this.wind = createWindState();
     this.score = 0;
@@ -353,7 +417,12 @@ export class Game {
     this.streakTimer = 0;
     this.timeSinceLastCut = 999;
     this.wave = 1;
-    this.duskFactor = 0;
+    this.dayProgress = 0;
+    this.lastDayPhase = 'MORNING';
+    this.unbreakableTimer = 0;
+    this.windBoostTimer = 0;
+    this.powerUpSpawnTimer = 8.5 + Math.random() * 3.5;
+    this.goldenTrailCooldown = 0;
     this.hitstopTimer = 0;
     this.shakeIntensity = 0;
     this.cameraZoom = 1;
@@ -427,7 +496,7 @@ export class Game {
     this.spawnTimer = 0.35;
 
     if (isBossWave) {
-      this.hud.showAnnouncement(`WAVE ${waveNum} · GOLDEN BOSS KITE (3×)!`, 'boss', 2.8);
+      this.hud.showAnnouncement(`WAVE ${waveNum} · GOLDEN TUKKAL (3×)!`, 'boss', 2.8);
     } else {
       this.hud.showAnnouncement(`WAVE ${waveNum}`, 'wave', 1.85);
     }
@@ -452,12 +521,12 @@ export class Game {
     this.rivals.push(kite);
 
     if (kind === 'boss') {
-      this.particles.emitBanner('MAHARAJA KITE!', fromLeft ? 210 : this.width - 210, startY + 25, {
-        subtext: '3× POINTS · WATCH ITS KHEENCH',
+      this.particles.emitBanner('GOLDEN TUKKAL!', fromLeft ? 210 : this.width - 210, startY + 25, {
+        subtext: '3× POINTS · GLOWING RARE KITE',
         color: '#fef08a',
         accent: '#f59e0b',
-        scale: 0.92,
-        duration: 2.0,
+        scale: 0.94,
+        duration: 2.1,
       });
     }
   }
@@ -492,9 +561,23 @@ export class Game {
       this.hud.showAnnouncement('WIND SHIFTING!', 'wind', 1.7);
     }
 
-    // Dusk progression gently deepens sunset through the waves
-    const targetDusk = this.state === 'MENU' ? 0.12 : clamp((this.wave - 1) / 6.5, 0, 0.92);
-    this.duskFactor = lerp(this.duskFactor, targetDusk, dt * 0.25);
+    // Dynamic Time-of-Day progression driven smoothly by score (Morning -> Afternoon -> Sunset -> Night!)
+    const targetDay = this.state === 'MENU' ? 1.65 : this.getTimeOfDayTarget(this.score);
+    this.dayProgress = lerp(this.dayProgress, targetDay, 1 - Math.exp(-dt * 0.55));
+    const currentPhase = this.getTimeOfDayLabel(this.dayProgress);
+    if (this.state === 'PLAYING' && currentPhase !== this.lastDayPhase) {
+      this.lastDayPhase = currentPhase;
+      const announceText =
+        currentPhase === 'AFTERNOON'
+          ? 'GOLDEN AFTERNOON'
+          : currentPhase === 'SUNSET'
+            ? 'DEEP ORANGE SUNSET'
+            : currentPhase === 'NIGHT'
+              ? 'NIGHT UTTARAYAN · TUKKALS RISE!'
+              : 'BRIGHT MORNING';
+      this.hud.showAnnouncement(announceText, currentPhase === 'NIGHT' ? 'boss' : 'wave', 2.4);
+    }
+    const nightLanternFactor = clamp((this.dayProgress - 1.55) / 1.3, 0, 1);
 
     // Audio wind & tension modulation
     const playerActive = this.state === 'PLAYING' && this.player !== null && this.player.state === 'active';
@@ -508,7 +591,7 @@ export class Game {
 
     if (this.state === 'MENU') {
       this.updateMenuDemo(simDt);
-      this.particles.update(simDt, this.wind, this.duskFactor);
+      this.particles.update(simDt, this.wind, nightLanternFactor);
       return;
     }
 
@@ -524,7 +607,7 @@ export class Game {
       this.updateBirds(simDt);
     }
 
-    this.particles.update(dt, this.wind, this.duskFactor);
+    this.particles.update(dt, this.wind, nightLanternFactor);
   }
 
   private updateMenuDemo(dt: number): void {
@@ -584,6 +667,10 @@ export class Game {
       }
     }
 
+    // Tick active power-up durations
+    if (this.unbreakableTimer > 0) this.unbreakableTimer = Math.max(0, this.unbreakableTimer - simDt);
+    if (this.windBoostTimer > 0) this.windBoostTimer = Math.max(0, this.windBoostTimer - simDt);
+
     // Update player kite
     if (this.player) {
       const wantKheench = this.mouseKheench || this.keyKheench || this.touchKheench;
@@ -598,7 +685,11 @@ export class Game {
         this.wind,
         this.pointerPos.x,
         this.pointerPos.y,
-        wantKheench
+        wantKheench,
+        {
+          unbreakable: this.unbreakableTimer > 0,
+          speedBoost: this.windBoostTimer > 0 ? 1.38 : 1.0,
+        }
       );
 
       if (snappedFromTension) {
@@ -615,7 +706,8 @@ export class Game {
       }
     }
 
-    // Update rival kites
+    // Update rival kites & emit shimmering golden trail behind rare Golden Tukkal!
+    this.goldenTrailCooldown -= dt;
     if (this.player) {
       for (const rival of this.rivals) {
         const ai =
@@ -633,7 +725,23 @@ export class Game {
           ai.targetY,
           ai.wantKheench
         );
+
+        if (rival.kind === 'boss' && rival.state === 'active' && this.goldenTrailCooldown <= 0) {
+          this.particles.emitGoldenTrail(rival.pos.x, rival.pos.y, this.wind);
+        }
       }
+    }
+    if (this.goldenTrailCooldown <= 0) {
+      this.goldenTrailCooldown = 0.065;
+    }
+
+    // Drifting collectible power-ups (Golden Firki & Wind Gust)
+    this.updatePowerUps(simDt);
+    this.powerUpSpawnTimer -= simDt;
+    if (this.powerUpSpawnTimer <= 0 && this.powerUps.length < 2 && this.player?.state === 'active') {
+      const type: PowerUpType = Math.random() < 0.5 ? 'firki' : 'gust';
+      this.powerUps.push(new PowerUp(type, this.width, this.rooftopY, this.wind));
+      this.powerUpSpawnTimer = 14 + Math.random() * 5.5;
     }
 
     // Bird flocks & hazard checks
@@ -665,13 +773,54 @@ export class Game {
       streak: this.streak,
       streakTimerRatio: this.streak > 0 ? clamp(this.streakTimer / STREAK_WINDOW_SEC, 0, 1) : 0,
       wave: this.wave,
+      timeOfDayLabel: this.getTimeOfDayLabel(this.dayProgress),
       kitesCut: this.kitesCut,
       tension: this.player ? this.player.tension : 0,
       isKheench: this.player ? this.player.isKheench : false,
       isStunned: this.player ? this.player.stunTimer > 0 : false,
+      unbreakableRatio: clamp(this.unbreakableTimer / GOLDEN_FIRKI_DURATION, 0, 1),
+      windBoostRatio: clamp(this.windBoostTimer / WIND_GUST_DURATION, 0, 1),
       wind: this.wind,
       muted: this.sound.isMuted(),
     });
+  }
+
+  private updatePowerUps(dt: number): void {
+    for (let i = this.powerUps.length - 1; i >= 0; i--) {
+      const pu = this.powerUps[i];
+      pu.update(dt, this.width, this.rooftopY, this.wind);
+
+      if (this.player && this.player.state === 'active' && pu.checkCollect(this.player.pos, this.player.getHitRadius())) {
+        pu.active = false;
+        this.sound.playPowerUp(pu.type);
+        this.particles.emitPowerUpBurst(pu.x, pu.y, pu.type);
+
+        if (pu.type === 'firki') {
+          this.player.tension = 0;
+          this.unbreakableTimer = GOLDEN_FIRKI_DURATION;
+          this.particles.emitBanner('GOLDEN FIRKI!', pu.x, pu.y - 26, {
+            subtext: 'TENSION 0% · UNBREAKABLE 5s',
+            color: '#fef08a',
+            accent: '#f59e0b',
+            scale: 0.96,
+            duration: 1.55,
+          });
+        } else {
+          this.windBoostTimer = WIND_GUST_DURATION;
+          this.particles.emitBanner('WIND GUST!', pu.x, pu.y - 26, {
+            subtext: 'SPEED & CUT BOOST · 6s',
+            color: '#e0f2fe',
+            accent: '#0ea5c6',
+            scale: 0.96,
+            duration: 1.55,
+          });
+        }
+      }
+
+      if (!pu.active) {
+        this.powerUps.splice(i, 1);
+      }
+    }
   }
 
   private updateKeyboardSteering(dt: number, wantKheench: boolean): void {
@@ -753,12 +902,15 @@ export class Game {
       rival.clashHeat = 1;
 
       const relSpeed = Math.hypot(player.vel.x - rival.vel.x, player.vel.y - rival.vel.y);
-      const playerPower = calculatePenchPower(
-        player.isKheench,
-        player.tension / 100,
-        relSpeed,
-        player.strengthBonus
-      );
+      const isUnbreakable = this.unbreakableTimer > 0;
+      const windCutBonus = this.windBoostTimer > 0 ? 35 : 0;
+      const playerPower =
+        calculatePenchPower(
+          player.isKheench,
+          player.tension / 100,
+          relSpeed,
+          player.strengthBonus + windCutBonus
+        ) + (isUnbreakable ? 65 : 0);
       const rivalPower = calculatePenchPower(
         rival.isKheench,
         rival.tension / 100,
@@ -767,11 +919,15 @@ export class Game {
       );
 
       const diff = playerPower - rivalPower;
-      const winning = diff >= -4;
+      const winning = isUnbreakable || diff >= -4;
 
       // Accumulate Pench dominance smoothly toward instant crisp cut or brief spark duel.
       const prev = this.clashProgress.get(rival.id) ?? 0;
-      const rate = diff >= 0 ? Math.max(2.1, diff * 0.145) : Math.min(-1.8, diff * 0.125);
+      const rate = isUnbreakable
+        ? Math.max(5.5, diff * 0.18)
+        : diff >= 0
+          ? Math.max(2.1, diff * 0.145)
+          : Math.min(-1.8, diff * 0.125);
       const next = prev + rate * dt;
       this.clashProgress.set(rival.id, next);
 
@@ -789,7 +945,7 @@ export class Game {
 
       if (next >= 1.0) {
         this.cutRivalKite(i, hit.point, hit.segIndexB);
-      } else if (next <= -1.18) {
+      } else if (!isUnbreakable && next <= -1.18) {
         this.triggerPlayerLoss('cut', hit.point, hit.segIndexA);
         return;
       }
@@ -964,12 +1120,15 @@ export class Game {
       height: this.height,
       rooftopY: this.rooftopY,
       time: this.time,
-      duskFactor: this.duskFactor,
+      dayProgress: this.dayProgress,
       wind: this.wind,
       player: this.player,
       rivals: this.rivals,
       cutKites: this.cutKites,
       birds: this.birds,
+      powerUps: this.powerUps,
+      unbreakableActive: this.unbreakableTimer > 0,
+      windBoostActive: this.windBoostTimer > 0,
       particles: this.particles,
       shakeX,
       shakeY,

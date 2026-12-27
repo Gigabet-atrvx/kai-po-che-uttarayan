@@ -501,4 +501,63 @@ export class SoundManager {
       osc.stop(t + 0.56);
     });
   }
+
+  /** Sparkling upward chime on collecting Golden Firki or airy swell on Wind Gust. */
+  public playPowerUp(type: 'firki' | 'gust'): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+
+    if (type === 'firki') {
+      const freqs = [587.33, 783.99, 1046.5, 1318.5];
+      freqs.forEach((freq, i) => {
+        const t = now + i * 0.055;
+        const osc = this.ctx!.createOscillator();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, t);
+
+        const g = this.ctx!.createGain();
+        g.gain.setValueAtTime(0.001, t);
+        g.gain.linearRampToValueAtTime(0.14, t + 0.012);
+        g.gain.exponentialRampToValueAtTime(0.0008, t + 0.48);
+
+        osc.connect(g);
+        g.connect(this.masterGain!);
+        osc.start(t);
+        osc.stop(t + 0.52);
+      });
+    } else {
+      if (this.noiseBuffer) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = this.noiseBuffer;
+        const bp = this.ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(420, now);
+        bp.frequency.exponentialRampToValueAtTime(1600, now + 0.28);
+        bp.Q.value = 2.6;
+        const g = this.ctx.createGain();
+        g.gain.setValueAtTime(0.001, now);
+        g.gain.linearRampToValueAtTime(0.24, now + 0.08);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.46);
+        src.connect(bp);
+        bp.connect(g);
+        g.connect(this.masterGain);
+        src.start(now, Math.random(), 0.5);
+      }
+
+      [440, 659.25, 880].forEach((freq, i) => {
+        const t = now + i * 0.06;
+        const osc = this.ctx!.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, t);
+        const g = this.ctx!.createGain();
+        g.gain.setValueAtTime(0.001, t);
+        g.gain.linearRampToValueAtTime(0.1, t + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.0008, t + 0.36);
+        osc.connect(g);
+        g.connect(this.masterGain!);
+        osc.start(t);
+        osc.stop(t + 0.4);
+      });
+    }
+  }
 }

@@ -14,7 +14,7 @@ Every January 14, the rooftops (*agaasis*) of Ahmedabad transform into lively ba
 - **Pench:** The tense mid-air crossing where two *manjha* strings grind together in a shower of sparks.
 - **"Kai Po Che!":** The iconic Gujarati victory shout echoing across the terraces the instant a rival's string snaps!
 
-As waves escalate, the Ahmedabad sky deepens gradually from golden afternoon into twilight dusk — apartment windows brighten, terrace fairy lights glow warmly, and distant paper sky lanterns (*tukkals*) drift upward.
+As your score rises, the Ahmedabad sky transitions smoothly through four Uttarayan phases — **Bright Morning Sky → Golden Afternoon → Deep Orange Sunset → Night Uttarayan** — revealing twinkling stars, a crescent moon, glowing rooftop string lights, and rising paper sky lanterns (*Tukkals*).
 
 ---
 
@@ -30,10 +30,14 @@ As waves escalate, the Ahmedabad sky deepens gradually from golden afternoon int
 | **Bird Flocks** | Periodic sky hazard | Hitting a pigeon flock briefly stuns the kite (applies to both player and rivals!) |
 | **Pause / Audio** | `P` or `Esc` / `M` | Instant pause overlay and persistent mute toggle |
 
-### Escalating Rival Waves
-- **Dodging Drifters:** Agile emerald, violet, and teal *patangs* that surf wind currents and evade charged *Kheench* swings.
-- **Aggressive Cutters:** Crimson and magenta fighter kites that stalk your string, flash a telegraph glow, and launch high-tension *Kheench* dives.
-- **Boss Golden Kite (*Maharaja Swarna*):** Appears every 3rd wave with a gilded crown emblem, forked twin ribbon tail, smarter feint-and-strike AI, higher duel toughness, and **3× points**.
+### Escalating Rival Archetypes
+- **Patang:** Agile, colorful diamond kite that surfs wind currents and dodges charged *Kheench* swings.
+- **Fighter:** Aggressive red/black fighter kite that actively chases your string, flashes a telegraph glow, and launches *Kheench* dives to force a *Pench*.
+- **Golden Tukkal:** Rare high-value glowing kite worth **3× points** (`300`), crowned with a gilded filigree emblem, forked twin ribbon tail, and shimmering gold particle trail.
+
+### Collectible Power-Ups
+- **Golden Firki:** Instantly cools Tension to **0%** and grants **5 seconds** of an unbreakable, radiant golden string.
+- **Wind Gust:** Grants a temporary **6-second** speed (`+38%`) and cutting-power boost with cyan slipstream glow.
 
 ---
 
