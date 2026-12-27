@@ -1,0 +1,17 @@
+{
+  "name": "kai-po-che-uttarayan-duel",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Kai Po Che! — Uttarayan Physics Duel, a festival kite-cutting browser game set over Ahmedabad's golden-hour skyline.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0"
+  }
+}

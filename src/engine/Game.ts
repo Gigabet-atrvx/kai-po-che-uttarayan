@@ -1,0 +1,929 @@
+/**
+ * Main game state machine and simulation coordinator for
+ * Kai Po Che! — Uttarayan Physics Duel.
+ * Coordinates MENU / PLAYING / PAUSED / GAMEOVER states, wave progression,
+ * dual controls (mouse/touch + keyboard), Pench clash duels, hitstop,
+ * bird flocks, high-score persistence, audio, and rendering.
+ */
+
+import { SoundManager } from '../audio/SoundManager.ts';
+import { BirdFlock, Kite, type KiteKind } from '../entities/Kite.ts';
+import { ParticleSystem } from '../entities/ParticleSystem.ts';
+import { HUD, type GameScreen } from '../ui/HUD.ts';
+import { Renderer } from '../ui/Renderer.ts';
+import {
+  type Vec2,
+  type WindState,
+  calculatePenchPower,
+  clamp,
+  createWindState,
+  findStringIntersection,
+  lerp,
+  updateWind,
+} from './Physics.ts';
+
+const HIGHSCORE_STORAGE_KEY = 'kaipoche_highscore_v1';
+const STREAK_WINDOW_SEC = 11.0;
+const QUICK_CUT_SEC = 6.5;
+
+export class Game {
+  private readonly canvas: HTMLCanvasElement;
+  private readonly ctx: CanvasRenderingContext2D;
+  private readonly renderer = new Renderer();
+  private readonly particles = new ParticleSystem();
+  private readonly sound = new SoundManager();
+  private readonly hud: HUD;
+
+  private width = 1280;
+  private height = 720;
+  private rooftopY = 630;
+  private dpr = 1;
+
+  private state: GameScreen = 'MENU';
+  private time = 0;
+  private duskFactor = 0;
+  private wind: WindState = createWindState();
+
+  private player: Kite | null = null;
+  private rivals: Kite[] = [];
+  private cutKites: Kite[] = [];
+  private birds: BirdFlock[] = [];
+  private activeClashes: { point: Vec2; winning: boolean; intensity: number }[] = [];
+  private clashProgress = new Map<number, number>();
+
+  // Progression & Scoring
+  private score = 0;
+  private highScore = 0;
+  private kitesCut = 0;
+  private streak = 0;
+  private bestStreak = 0;
+  private streakTimer = 0;
+  private timeSinceLastCut = 999;
+  private wave = 1;
+  private pendingSpawns: KiteKind[] = [];
+  private spawnTimer = 0;
+  private waveClearDelay = 0;
+  private paletteCounter = 0;
+
+  // Feel / juice timers
+  private hitstopTimer = 0;
+  private shakeIntensity = 0;
+  private birdSpawnTimer = 11.5;
+  private playerDeathDelay = 0;
+  private pendingGameOverReason: 'tension' | 'cut' = 'cut';
+  private gameOverGuardTimer = 0;
+
+  // Input state
+  private steeringMode: 'pointer' | 'keyboard' = 'pointer';
+  private pointerPos: Vec2 = { x: 640, y: 300 };
+  private steerPointerId: number | null = null;
+  private mouseKheench = false;
+  private touchKheench = false;
+  private keyKheench = false;
+  private keys = new Set<string>();
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.canvas = canvas;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Could not initialize 2D canvas context.');
+    }
+    this.ctx = ctx;
+    this.highScore = this.loadHighScore();
+
+    this.hud = new HUD({
+      onPlay: () => {
+        this.sound.unlock();
+        this.sound.playClick();
+        this.startNewRun();
+      },
+      onPauseToggle: () => {
+        this.sound.unlock();
+        this.sound.playClick();
+        this.togglePause();
+      },
+      onResume: () => {
+        this.sound.unlock();
+        this.sound.playClick();
+        this.setPaused(false);
+      },
+      onRestart: () => {
+        this.sound.unlock();
+        this.sound.playClick();
+        this.startNewRun();
+      },
+      onMainMenu: () => {
+        this.sound.unlock();
+        this.sound.playClick();
+        this.enterMenu();
+      },
+      onMuteToggle: () => {
+        const muted = this.sound.toggleMute();
+        this.hud.setMuted(muted);
+      },
+      onTouchKheenchChange: (active) => {
+        this.sound.unlock();
+        this.touchKheench = active;
+      },
+    });
+
+    this.resize();
+    this.bindEvents();
+    this.hud.setMuted(this.sound.isMuted());
+    this.enterMenu();
+  }
+
+  private loadHighScore(): number {
+    try {
+      const raw = localStorage.getItem(HIGHSCORE_STORAGE_KEY);
+      const val = raw ? parseInt(raw, 10) : 0;
+      return Number.isFinite(val) && val > 0 ? val : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  private saveHighScore(val: number): void {
+    try {
+      localStorage.setItem(HIGHSCORE_STORAGE_KEY, String(val));
+    } catch {
+      // Ignore storage restrictions.
+    }
+  }
+
+  public resize(): void {
+    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.width = window.innerWidth;
+    this.height = window.innerHeight;
+    this.rooftopY = Math.round(this.height - clamp(this.height * 0.105, 62, 92));
+
+    this.canvas.width = Math.floor(this.width * this.dpr);
+    this.canvas.height = Math.floor(this.height * this.dpr);
+    this.canvas.style.width = `${this.width}px`;
+    this.canvas.style.height = `${this.height}px`;
+    this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+
+    this.renderer.resize(this.width, this.height, this.rooftopY);
+    this.particles.resize(this.width, this.height);
+
+    // Keep player anchored cleanly to center foreground rooftop on resize.
+    if (this.player) {
+      this.player.anchor.x = this.width * 0.5;
+      this.player.anchor.y = this.rooftopY - 12;
+      this.player.pos.x = clamp(this.player.pos.x, 48, this.width - 48);
+      this.player.pos.y = clamp(this.player.pos.y, 64, this.rooftopY - 100);
+    }
+    this.pointerPos.x = clamp(this.pointerPos.x, 48, this.width - 48);
+    this.pointerPos.y = clamp(this.pointerPos.y, 64, this.rooftopY - 100);
+  }
+
+  private bindEvents(): void {
+    window.addEventListener('resize', () => this.resize());
+
+    // Pointer steering + mouse Kheench hold
+    this.canvas.addEventListener('pointerdown', (e) => {
+      this.sound.unlock();
+      if (this.state !== 'PLAYING') return;
+      this.steeringMode = 'pointer';
+      this.steerPointerId = e.pointerId;
+      this.pointerPos.x = e.clientX;
+      this.pointerPos.y = e.clientY;
+      // Left mouse button triggers Kheench directly; touch drags steer while dedicated button pulls.
+      if (e.pointerType === 'mouse' && e.button === 0) {
+        this.mouseKheench = true;
+      }
+    });
+
+    window.addEventListener('pointermove', (e) => {
+      if (this.state !== 'PLAYING') return;
+      if (e.pointerType === 'touch' && this.steerPointerId !== null && e.pointerId !== this.steerPointerId) {
+        return;
+      }
+      if (e.pointerType === 'mouse' || e.pointerId === this.steerPointerId) {
+        this.steeringMode = 'pointer';
+        this.pointerPos.x = e.clientX;
+        this.pointerPos.y = e.clientY;
+      }
+    });
+
+    window.addEventListener('pointerup', (e) => {
+      if (e.pointerType === 'mouse' && e.button === 0) {
+        this.mouseKheench = false;
+      }
+      if (e.pointerId === this.steerPointerId) {
+        this.steerPointerId = null;
+      }
+    });
+
+    window.addEventListener('pointercancel', (e) => {
+      if (e.pointerId === this.steerPointerId) {
+        this.steerPointerId = null;
+      }
+      this.mouseKheench = false;
+    });
+
+    window.addEventListener('contextmenu', (e) => {
+      if (this.state === 'PLAYING') e.preventDefault();
+    });
+
+    // Clear held inputs if user switches browser tab.
+    window.addEventListener('blur', () => {
+      this.mouseKheench = false;
+      this.keyKheench = false;
+      this.touchKheench = false;
+      this.keys.clear();
+      if (this.state === 'PLAYING') {
+        this.setPaused(true);
+      }
+    });
+
+    // Keyboard controls + shortcuts
+    window.addEventListener('keydown', (e) => {
+      const code = e.code;
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(code)) {
+        e.preventDefault();
+      }
+
+      if (code === 'KeyM' && !e.repeat) {
+        this.sound.unlock();
+        const muted = this.sound.toggleMute();
+        this.hud.setMuted(muted);
+        return;
+      }
+
+      if ((code === 'Escape' || code === 'KeyP') && !e.repeat) {
+        if (this.hud.isControlsOpen()) {
+          this.hud.setControlsOpen(false);
+          return;
+        }
+        if (this.state === 'PLAYING' || this.state === 'PAUSED') {
+          this.togglePause();
+        }
+        return;
+      }
+
+      if (this.state === 'MENU' && !this.hud.isControlsOpen() && (code === 'Enter' || code === 'Space') && !e.repeat) {
+        this.sound.unlock();
+        this.sound.playClick();
+        this.startNewRun();
+        return;
+      }
+
+      if (this.state === 'GAMEOVER' && this.gameOverGuardTimer <= 0 && (code === 'Enter' || code === 'Space' || code === 'KeyR') && !e.repeat) {
+        this.sound.unlock();
+        this.sound.playClick();
+        this.startNewRun();
+        return;
+      }
+
+      if (this.state !== 'PLAYING') return;
+
+      this.sound.unlock();
+      this.keys.add(code);
+      if (code === 'Space') {
+        this.keyKheench = true;
+      }
+      if (
+        code === 'ArrowUp' ||
+        code === 'ArrowDown' ||
+        code === 'ArrowLeft' ||
+        code === 'ArrowRight' ||
+        code === 'KeyW' ||
+        code === 'KeyA' ||
+        code === 'KeyS' ||
+        code === 'KeyD'
+      ) {
+        this.steeringMode = 'keyboard';
+      }
+    });
+
+    window.addEventListener('keyup', (e) => {
+      this.keys.delete(e.code);
+      if (e.code === 'Space') {
+        this.keyKheench = false;
+      }
+    });
+  }
+
+  private enterMenu(): void {
+    this.state = 'MENU';
+    this.resetInputFlags();
+    this.particles.clearCombatEffects();
+    this.activeClashes = [];
+    this.clashProgress.clear();
+    this.cutKites = [];
+    this.birds = [];
+    this.wind = createWindState();
+    this.duskFactor = 0.08;
+
+    // Populate lively autonomous kites across the Ahmedabad sunset title screen.
+    this.player = new Kite(
+      'player',
+      { x: this.width * 0.5, y: this.rooftopY * 0.44 },
+      { x: this.width * 0.5, y: this.rooftopY - 12 },
+      1
+    );
+    this.rivals = [
+      new Kite('drifter', { x: this.width * 0.24, y: this.rooftopY * 0.34 }, { x: this.width * 0.2, y: this.rooftopY - 8 }, 1, 0),
+      new Kite('cutter', { x: this.width * 0.74, y: this.rooftopY * 0.32 }, { x: this.width * 0.8, y: this.rooftopY - 8 }, 1, 0),
+      new Kite('boss', { x: this.width * 0.38, y: this.rooftopY * 0.24 }, { x: this.width * 0.34, y: this.rooftopY - 10 }, 2, 0),
+      new Kite('drifter', { x: this.width * 0.64, y: this.rooftopY * 0.48 }, { x: this.width * 0.66, y: this.rooftopY - 8 }, 1, 1),
+    ];
+
+    this.hud.setScreen('MENU', this.highScore);
+  }
+
+  private startNewRun(): void {
+    this.state = 'PLAYING';
+    this.resetInputFlags();
+    this.particles.clearCombatEffects();
+    this.activeClashes = [];
+    this.clashProgress.clear();
+    this.cutKites = [];
+    this.rivals = [];
+    this.birds = [];
+
+    this.wind = createWindState();
+    this.score = 0;
+    this.kitesCut = 0;
+    this.streak = 0;
+    this.bestStreak = 0;
+    this.streakTimer = 0;
+    this.timeSinceLastCut = 999;
+    this.wave = 1;
+    this.duskFactor = 0;
+    this.hitstopTimer = 0;
+    this.shakeIntensity = 0;
+    this.playerDeathDelay = 0;
+    this.birdSpawnTimer = 11 + Math.random() * 6;
+    this.waveClearDelay = 0;
+
+    this.player = new Kite(
+      'player',
+      { x: this.width * 0.5, y: this.rooftopY * 0.52 },
+      { x: this.width * 0.5, y: this.rooftopY - 12 },
+      1
+    );
+    this.pointerPos = { x: this.width * 0.5, y: this.rooftopY * 0.44 };
+
+    this.queueWave(1);
+    this.hud.setScreen('PLAYING', this.highScore);
+  }
+
+  private resetInputFlags(): void {
+    this.mouseKheench = false;
+    this.keyKheench = false;
+    this.touchKheench = false;
+    this.steerPointerId = null;
+    this.keys.clear();
+  }
+
+  private togglePause(): void {
+    if (this.state === 'PLAYING') {
+      this.setPaused(true);
+    } else if (this.state === 'PAUSED') {
+      this.setPaused(false);
+    }
+  }
+
+  private setPaused(paused: boolean): void {
+    if (paused && this.state === 'PLAYING') {
+      this.state = 'PAUSED';
+      this.mouseKheench = false;
+      this.keyKheench = false;
+      this.touchKheench = false;
+      this.hud.setScreen('PAUSED', this.highScore);
+    } else if (!paused && this.state === 'PAUSED') {
+      this.state = 'PLAYING';
+      this.hud.setControlsOpen(false);
+      this.hud.setScreen('PLAYING', this.highScore);
+    }
+  }
+
+  private queueWave(waveNum: number): void {
+    this.wave = waveNum;
+    const queue: KiteKind[] = [];
+    const isBossWave = waveNum % 3 === 0;
+
+    if (waveNum === 1) {
+      queue.push('drifter', 'drifter');
+    } else if (waveNum === 2) {
+      queue.push('drifter', 'cutter', 'drifter');
+    } else if (isBossWave) {
+      queue.push('drifter', 'boss', 'cutter');
+      if (waveNum >= 6) queue.push('cutter');
+    } else {
+      const total = Math.min(6, 3 + Math.floor(waveNum * 0.6));
+      for (let i = 0; i < total; i++) {
+        queue.push(i % 2 === 0 ? 'cutter' : 'drifter');
+      }
+    }
+
+    this.pendingSpawns = queue;
+    this.spawnTimer = 0.35;
+
+    if (isBossWave) {
+      this.hud.showAnnouncement(`WAVE ${waveNum} · GOLDEN BOSS KITE (3×)!`, 'boss', 2.8);
+    } else {
+      this.hud.showAnnouncement(`WAVE ${waveNum}`, 'wave', 1.85);
+    }
+    this.sound.playWaveChime(isBossWave);
+  }
+
+  private spawnRival(kind: KiteKind): void {
+    const fromLeft = Math.random() < 0.5;
+    const anchorX = fromLeft
+      ? this.width * (0.08 + Math.random() * 0.24)
+      : this.width * (0.68 + Math.random() * 0.24);
+    const startX = fromLeft ? 48 : this.width - 48;
+    const startY = clamp(95 + Math.random() * (this.rooftopY * 0.42), 80, this.rooftopY - 140);
+
+    const kite = new Kite(
+      kind,
+      { x: startX, y: startY },
+      { x: anchorX, y: this.rooftopY - 6 - Math.random() * 10 },
+      this.wave,
+      this.paletteCounter++
+    );
+    this.rivals.push(kite);
+
+    if (kind === 'boss') {
+      this.particles.emitBanner('MAHARAJA KITE!', fromLeft ? 210 : this.width - 210, startY + 25, {
+        subtext: '3× POINTS · WATCH ITS KHEENCH',
+        color: '#fef08a',
+        accent: '#f59e0b',
+        scale: 0.92,
+        duration: 2.0,
+      });
+    }
+  }
+
+  public update(rawDt: number): void {
+    const dt = Math.min(rawDt, 0.05);
+
+    if (this.state === 'PAUSED') {
+      this.sound.updateAmbient(dt, this.wind.speed * 0.45, false, false, 0);
+      return;
+    }
+
+    if (this.state === 'GAMEOVER') {
+      this.gameOverGuardTimer = Math.max(0, this.gameOverGuardTimer - dt);
+    }
+
+    // Slow-motion hitstop keeps sparkles & screen shake dramatic on every cut!
+    let simDt = dt;
+    if (this.hitstopTimer > 0) {
+      this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
+      simDt = dt * 0.14;
+    }
+
+    this.time += simDt;
+    this.shakeIntensity *= Math.exp(-dt * 12);
+
+    // Wind field updates continuously across menu & gameplay
+    updateWind(this.wind, simDt);
+    if (this.wind.justShifted && this.state === 'PLAYING') {
+      this.sound.playWindShift();
+      this.hud.showAnnouncement('WIND SHIFTING!', 'wind', 1.7);
+    }
+
+    // Dusk progression gently deepens sunset through the waves
+    const targetDusk = this.state === 'MENU' ? 0.12 : clamp((this.wave - 1) / 6.5, 0, 0.92);
+    this.duskFactor = lerp(this.duskFactor, targetDusk, dt * 0.25);
+
+    // Audio wind & tension modulation
+    const playerActive = this.state === 'PLAYING' && this.player !== null && this.player.state === 'active';
+    this.sound.updateAmbient(
+      dt,
+      this.wind.speed,
+      playerActive,
+      playerActive ? this.player!.isKheench : false,
+      playerActive ? this.player!.tension / 100 : 0
+    );
+
+    if (this.state === 'MENU') {
+      this.updateMenuDemo(simDt);
+      this.particles.update(simDt, this.wind, this.duskFactor);
+      return;
+    }
+
+    if (this.state === 'PLAYING') {
+      this.updatePlaying(dt, simDt);
+    } else if (this.state === 'GAMEOVER') {
+      // Keep tumbling kites & confetti drifting gracefully behind Game Over overlay.
+      for (const rival of this.rivals) {
+        const ai = rival.computeDemoAI(this.time, this.width, this.rooftopY);
+        rival.update(simDt, this.time, this.width, this.height, this.rooftopY, this.wind, ai.targetX, ai.targetY, false);
+      }
+      this.updateCutKites(simDt);
+      this.updateBirds(simDt);
+    }
+
+    this.particles.update(dt, this.wind, this.duskFactor);
+  }
+
+  private updateMenuDemo(dt: number): void {
+    if (this.player) {
+      const pAI = this.player.computeDemoAI(this.time, this.width, this.rooftopY);
+      this.player.update(dt, this.time, this.width, this.height, this.rooftopY, this.wind, pAI.targetX, pAI.targetY, pAI.wantKheench);
+    }
+    for (const rival of this.rivals) {
+      const ai = rival.computeDemoAI(this.time, this.width, this.rooftopY);
+      rival.update(dt, this.time, this.width, this.height, this.rooftopY, this.wind, ai.targetX, ai.targetY, ai.wantKheench);
+    }
+
+    // Gentle ambient sparks if demo strings cross
+    this.activeClashes = [];
+    if (this.player) {
+      for (const rival of this.rivals) {
+        const hit = findStringIntersection(this.player.stringPoints, rival.stringPoints, 2);
+        if (hit) {
+          this.activeClashes.push({ point: hit.point, winning: true, intensity: 0.45 });
+          if (Math.random() < 0.25) {
+            this.particles.emitClashSparks(hit.point.x, hit.point.y, true, 2);
+          }
+        }
+      }
+    }
+  }
+
+  private updatePlaying(dt: number, simDt: number): void {
+    this.activeClashes = [];
+
+    // Update cut streak decay timer
+    if (this.streak > 0 && this.player?.state === 'active') {
+      this.timeSinceLastCut += simDt;
+      this.streakTimer -= simDt;
+      if (this.streakTimer <= 0) {
+        this.streak = 0;
+        this.streakTimer = 0;
+      }
+    }
+
+    // Spawn queued rivals (max 4 simultaneous active rivals for crisp clarity)
+    if (this.player?.state === 'active') {
+      const maxConcurrent = Math.min(4, 2 + Math.floor(this.wave / 2));
+      if (this.pendingSpawns.length > 0 && this.rivals.length < maxConcurrent) {
+        this.spawnTimer -= simDt;
+        if (this.spawnTimer <= 0) {
+          const next = this.pendingSpawns.shift()!;
+          this.spawnRival(next);
+          this.spawnTimer = 1.65;
+        }
+      } else if (this.pendingSpawns.length === 0 && this.rivals.length === 0) {
+        this.waveClearDelay += simDt;
+        if (this.waveClearDelay >= 1.15) {
+          this.waveClearDelay = 0;
+          this.queueWave(this.wave + 1);
+        }
+      }
+    }
+
+    // Update player kite
+    if (this.player) {
+      const wantKheench = this.mouseKheench || this.keyKheench || this.touchKheench;
+      this.updateKeyboardSteering(simDt, wantKheench);
+
+      const { snappedFromTension } = this.player.update(
+        simDt,
+        this.time,
+        this.width,
+        this.height,
+        this.rooftopY,
+        this.wind,
+        this.pointerPos.x,
+        this.pointerPos.y,
+        wantKheench
+      );
+
+      if (snappedFromTension) {
+        this.triggerPlayerLoss('tension');
+      }
+    }
+
+    // Update rival kites
+    if (this.player) {
+      for (const rival of this.rivals) {
+        const ai =
+          this.player.state === 'active'
+            ? rival.computeRivalAI(simDt, this.time, this.width, this.rooftopY, this.player, this.wave)
+            : rival.computeDemoAI(this.time, this.width, this.rooftopY);
+        rival.update(
+          simDt,
+          this.time,
+          this.width,
+          this.height,
+          this.rooftopY,
+          this.wind,
+          ai.targetX,
+          ai.targetY,
+          ai.wantKheench
+        );
+      }
+    }
+
+    // Bird flocks & hazard checks
+    this.updateBirds(simDt);
+    this.birdSpawnTimer -= simDt;
+    if (this.birdSpawnTimer <= 0 && this.birds.length < 2) {
+      this.birds.push(new BirdFlock(this.width, this.rooftopY));
+      this.birdSpawnTimer = Math.max(9.5, 16 - this.wave * 0.5) + Math.random() * 6;
+    }
+
+    // Pench string intersection & cutting math
+    if (this.player && this.player.state === 'active') {
+      this.resolvePenchClashes(simDt);
+    }
+
+    this.updateCutKites(simDt);
+
+    // Wait briefly after player's string snaps so the tumble reads dramatically
+    if (this.player && this.player.state === 'cut') {
+      this.playerDeathDelay -= dt;
+      if (this.playerDeathDelay <= 0) {
+        this.finishGameOver();
+      }
+    }
+
+    // Push live state to DOM HUD
+    this.hud.update(dt, {
+      score: this.score,
+      streak: this.streak,
+      streakTimerRatio: this.streak > 0 ? clamp(this.streakTimer / STREAK_WINDOW_SEC, 0, 1) : 0,
+      wave: this.wave,
+      kitesCut: this.kitesCut,
+      tension: this.player ? this.player.tension : 0,
+      isKheench: this.player ? this.player.isKheench : false,
+      isStunned: this.player ? this.player.stunTimer > 0 : false,
+      wind: this.wind,
+      muted: this.sound.isMuted(),
+    });
+  }
+
+  private updateKeyboardSteering(dt: number, wantKheench: boolean): void {
+    if (!this.player) return;
+    let dx = 0;
+    let dy = 0;
+    if (this.keys.has('ArrowLeft') || this.keys.has('KeyA')) dx -= 1;
+    if (this.keys.has('ArrowRight') || this.keys.has('KeyD')) dx += 1;
+    if (this.keys.has('ArrowUp') || this.keys.has('KeyW')) dy -= 1;
+    if (this.keys.has('ArrowDown') || this.keys.has('KeyS')) dy += 1;
+
+    if (dx !== 0 || dy !== 0) {
+      const mag = Math.hypot(dx, dy);
+      const speed = wantKheench ? 520 : 390;
+      // Steer target leads slightly ahead of the kite for crisp tactile responsiveness.
+      this.pointerPos.x = clamp(this.player.pos.x + (dx / mag) * speed * Math.max(dt, 0.16), 44, this.width - 44);
+      this.pointerPos.y = clamp(this.player.pos.y + (dy / mag) * speed * Math.max(dt, 0.16), 58, this.rooftopY - 96);
+    } else if (this.steeringMode === 'keyboard') {
+      this.pointerPos.x = clamp(this.player.pos.x, 44, this.width - 44);
+      this.pointerPos.y = clamp(this.player.pos.y, 58, this.rooftopY - 96);
+    }
+  }
+
+  private updateBirds(dt: number): void {
+    for (let i = this.birds.length - 1; i >= 0; i--) {
+      const flock = this.birds[i];
+      flock.update(dt, this.width);
+
+      if (this.state === 'PLAYING') {
+        if (this.player && this.player.state === 'active') {
+          const hit = flock.checkHit(this.player.pos, this.player.getHitRadius());
+          if (hit) {
+            this.player.applyStun(1.05);
+            this.shakeIntensity = Math.max(this.shakeIntensity, 6);
+            this.sound.playBirdStun();
+            this.particles.emitFeathers(hit.x, hit.y, 12);
+            this.particles.emitBanner('BIRD STUN!', this.player.pos.x, this.player.pos.y - 42, {
+              subtext: 'RECOVERING...',
+              color: '#e2e8f0',
+              accent: '#64748b',
+              scale: 0.78,
+              duration: 1.0,
+            });
+          }
+        }
+
+        // Birds can stun rival kites too — emergent sky world!
+        for (const rival of this.rivals) {
+          if (rival.state !== 'active') continue;
+          const hit = flock.checkHit(rival.pos, rival.getHitRadius());
+          if (hit) {
+            rival.applyStun(1.1);
+            this.particles.emitFeathers(hit.x, hit.y, 8);
+          }
+        }
+      }
+
+      if (!flock.active) {
+        this.birds.splice(i, 1);
+      }
+    }
+  }
+
+  private resolvePenchClashes(dt: number): void {
+    const player = this.player;
+    if (!player || player.state !== 'active') return;
+
+    const currentlyTouching = new Set<number>();
+
+    for (let i = this.rivals.length - 1; i >= 0; i--) {
+      const rival = this.rivals[i];
+      if (rival.state !== 'active' || rival.spawnProtection > 0) continue;
+
+      const hit = findStringIntersection(player.stringPoints, rival.stringPoints, 2);
+      if (!hit) continue;
+
+      currentlyTouching.add(rival.id);
+      player.clashHeat = 1;
+      rival.clashHeat = 1;
+
+      const relSpeed = Math.hypot(player.vel.x - rival.vel.x, player.vel.y - rival.vel.y);
+      const playerPower = calculatePenchPower(
+        player.isKheench,
+        player.tension / 100,
+        relSpeed,
+        player.strengthBonus
+      );
+      const rivalPower = calculatePenchPower(
+        rival.isKheench,
+        rival.tension / 100,
+        relSpeed * 0.85,
+        rival.strengthBonus
+      );
+
+      const diff = playerPower - rivalPower;
+      const winning = diff >= -4;
+
+      this.activeClashes.push({
+        point: hit.point,
+        winning,
+        intensity: clamp(Math.abs(diff) / 80, 0.25, 1),
+      });
+
+      this.particles.emitClashSparks(hit.point.x, hit.point.y, winning, 5);
+      this.sound.playPenchScrape(winning);
+
+      // Accumulate Pench dominance smoothly toward instant crisp cut or brief spark duel.
+      const prev = this.clashProgress.get(rival.id) ?? 0;
+      const rate = diff >= 0 ? Math.max(2.1, diff * 0.145) : Math.min(-1.8, diff * 0.125);
+      const next = prev + rate * dt;
+      this.clashProgress.set(rival.id, next);
+
+      if (next >= 1.0) {
+        this.cutRivalKite(i, hit.point);
+      } else if (next <= -1.18) {
+        this.triggerPlayerLoss('cut', hit.point);
+        return;
+      }
+    }
+
+    // Decay clash accumulators for separated strings
+    for (const [id, val] of this.clashProgress.entries()) {
+      if (!currentlyTouching.has(id)) {
+        const cooled = val * Math.exp(-dt * 4.5);
+        if (Math.abs(cooled) < 0.04) this.clashProgress.delete(id);
+        else this.clashProgress.set(id, cooled);
+      }
+    }
+  }
+
+  private cutRivalKite(index: number, cutPoint: Vec2): void {
+    const rival = this.rivals[index];
+    this.rivals.splice(index, 1);
+    this.clashProgress.delete(rival.id);
+
+    const isBoss = rival.kind === 'boss';
+    rival.cutFree(this.wind, false, cutPoint);
+    this.cutKites.push(rival);
+
+    // Update streak & scoring
+    this.kitesCut += 1;
+    this.streak += 1;
+    this.streakTimer = STREAK_WINDOW_SEC;
+    this.bestStreak = Math.max(this.bestStreak, this.streak);
+
+    const isQuickCut = this.timeSinceLastCut < QUICK_CUT_SEC && this.kitesCut > 1;
+    this.timeSinceLastCut = 0;
+
+    const streakMult = Math.min(5, this.streak);
+    const quickBonus = isQuickCut ? 50 : 0;
+    const earned = rival.pointValue * streakMult + quickBonus;
+    this.score += earned;
+
+    // Adrenaline cooldown reward on successful cut
+    if (this.player) {
+      this.player.tension = Math.max(0, this.player.tension - 14);
+    }
+
+    // Juicy celebratory hitstop (120ms), shake, confetti, banner & dhol!
+    this.hitstopTimer = 0.12;
+    this.shakeIntensity = isBoss ? 14 : 9.5;
+    this.particles.emitCutCelebration(cutPoint.x, cutPoint.y, isBoss);
+
+    const bannerTitle = isBoss ? 'KAI PO CHE! ★' : 'KAI PO CHE!';
+    const subParts = [`+${earned}`];
+    if (isBoss) subParts.push('3× BOSS');
+    if (streakMult >= 2) subParts.push(`${streakMult}× STREAK`);
+    if (isQuickCut) subParts.push('QUICK CUT');
+
+    this.particles.emitBanner(bannerTitle, rival.pos.x, rival.pos.y - 24, {
+      subtext: subParts.join(' · '),
+      color: isBoss ? '#fef08a' : '#fff8e1',
+      accent: isBoss ? '#f59e0b' : '#f97316',
+      scale: isBoss ? 1.24 : 1.0,
+      duration: isBoss ? 1.85 : 1.45,
+    });
+
+    this.sound.playCutCelebration(isBoss, this.streak);
+  }
+
+  private triggerPlayerLoss(reason: 'tension' | 'cut', cutPoint?: Vec2): void {
+    if (!this.player || this.player.state === 'cut') return;
+    this.pendingGameOverReason = reason;
+    this.playerDeathDelay = 1.5;
+
+    const snapSpot =
+      cutPoint ??
+      this.player.stringPoints[Math.floor(this.player.stringPoints.length * 0.45)] ??
+      this.player.pos;
+
+    this.player.cutFree(this.wind, reason === 'tension', snapSpot);
+    this.cutKites.push(this.player);
+
+    this.hitstopTimer = 0.15;
+    this.shakeIntensity = 12;
+    this.particles.emitClashSparks(snapSpot.x, snapSpot.y, false, 20);
+    this.particles.emitBanner(
+      reason === 'tension' ? 'MANJHA SNAPPED!' : 'DORI CUT!',
+      this.player.pos.x,
+      this.player.pos.y - 30,
+      {
+        subtext: reason === 'tension' ? 'TOO MUCH TENSION' : 'PENCH LOST',
+        color: '#ffe4e6',
+        accent: '#e11d48',
+        scale: 1.05,
+        duration: 1.6,
+      }
+    );
+    this.sound.playStringSnap();
+    this.resetInputFlags();
+  }
+
+  private finishGameOver(): void {
+    const isNewBest = this.score > this.highScore;
+    if (isNewBest) {
+      this.highScore = this.score;
+      this.saveHighScore(this.highScore);
+    }
+
+    this.state = 'GAMEOVER';
+    this.gameOverGuardTimer = 0.55;
+    this.hud.setGameOver({
+      score: this.score,
+      highScore: this.highScore,
+      isNewBest,
+      kitesCut: this.kitesCut,
+      bestStreak: this.bestStreak,
+      wave: this.wave,
+      reason: this.pendingGameOverReason,
+    });
+    this.hud.setScreen('GAMEOVER', this.highScore);
+  }
+
+  private updateCutKites(dt: number): void {
+    for (let i = this.cutKites.length - 1; i >= 0; i--) {
+      const k = this.cutKites[i];
+      k.update(dt, this.time, this.width, this.height, this.rooftopY, this.wind, k.pos.x, k.pos.y, false);
+      if (k.alpha <= 0.01 || k.cutTimer > 3.6) {
+        this.cutKites.splice(i, 1);
+      }
+    }
+  }
+
+  public render(): void {
+    const shakeX = this.shakeIntensity > 0.2 ? (Math.random() - 0.5) * this.shakeIntensity * 2 : 0;
+    const shakeY = this.shakeIntensity > 0.2 ? (Math.random() - 0.5) * this.shakeIntensity * 2 : 0;
+
+    this.renderer.render(this.ctx, {
+      width: this.width,
+      height: this.height,
+      rooftopY: this.rooftopY,
+      time: this.time,
+      duskFactor: this.duskFactor,
+      wind: this.wind,
+      player: this.player,
+      rivals: this.rivals,
+      cutKites: this.cutKites,
+      birds: this.birds,
+      particles: this.particles,
+      shakeX,
+      shakeY,
+      activeClashes: this.activeClashes,
+      pointerPos: this.pointerPos,
+      showReticle: this.steeringMode === 'pointer',
+      isPlaying: this.state === 'PLAYING',
+      isMenu: this.state === 'MENU',
+    });
+  }
+}

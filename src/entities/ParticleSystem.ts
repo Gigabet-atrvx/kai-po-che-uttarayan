@@ -1,0 +1,446 @@
+/**
+ * Visual effects & particle engine for Kai Po Che! — Uttarayan Physics Duel.
+ * Manages:
+ *  - Golden/white/crimson spark bursts at Pench string intersections
+ *  - Festive paper confetti on kite cuts
+ *  - Floating celebratory banners ("KAI PO CHE!", "QUICK CUT!", etc.)
+ *  - Falling feathers on bird-flock bumps
+ *  - Wind streaks driven by live wind vectors
+ *  - Rising sky lanterns (tukkal) at higher dusk waves
+ */
+
+import type { WindState } from '../engine/Physics.ts';
+
+interface Spark {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  life: number;
+  maxLife: number;
+  size: number;
+  color: string;
+}
+
+interface Confetti {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  rot: number;
+  rotSpeed: number;
+  w: number;
+  h: number;
+  life: number;
+  maxLife: number;
+  color: string;
+  flipPhase: number;
+}
+
+interface Feather {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  rot: number;
+  phase: number;
+  life: number;
+  maxLife: number;
+  color: string;
+}
+
+interface FloatingBanner {
+  text: string;
+  subtext?: string;
+  x: number;
+  y: number;
+  vy: number;
+  life: number;
+  maxLife: number;
+  color: string;
+  accent: string;
+  scale: number;
+}
+
+interface WindStreak {
+  x: number;
+  y: number;
+  length: number;
+  alpha: number;
+  speedScale: number;
+}
+
+interface SkyLantern {
+  x: number;
+  y: number;
+  speedY: number;
+  size: number;
+  phase: number;
+  glow: string;
+}
+
+const CONFETTI_COLORS = [
+  '#fbbf24', // Marigold gold
+  '#f97316', // Saffron
+  '#e11d48', // Rani crimson
+  '#14b8a6', // Peacock teal
+  '#fef3c7', // Cream ivory
+  '#a855f7', // Festive violet
+];
+
+export class ParticleSystem {
+  private sparks: Spark[] = [];
+  private confetti: Confetti[] = [];
+  private feathers: Feather[] = [];
+  private banners: FloatingBanner[] = [];
+  private windStreaks: WindStreak[] = [];
+  private lanterns: SkyLantern[] = [];
+  private width = 1280;
+  private height = 720;
+  private lanternSpawnTimer = 4.5;
+
+  public resize(width: number, height: number): void {
+    this.width = width;
+    this.height = height;
+    if (this.windStreaks.length === 0) {
+      for (let i = 0; i < 24; i++) {
+        this.windStreaks.push(this.createWindStreak(true));
+      }
+    }
+  }
+
+  private createWindStreak(randomPos: boolean): WindStreak {
+    return {
+      x: randomPos ? Math.random() * this.width : -60,
+      y: Math.random() * (this.height * 0.8),
+      length: 34 + Math.random() * 68,
+      alpha: 0.08 + Math.random() * 0.16,
+      speedScale: 1.55 + Math.random() * 1.1,
+    };
+  }
+
+  public clearCombatEffects(): void {
+    this.sparks.length = 0;
+    this.confetti.length = 0;
+    this.feathers.length = 0;
+    this.banners.length = 0;
+  }
+
+  /** Emits sharp metallic sparks at a Pench string crossing point. */
+  public emitClashSparks(x: number, y: number, winning: boolean, count = 6): void {
+    for (let i = 0; i < count; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const speed = 75 + Math.random() * 220;
+      const palette = winning
+        ? ['#ffffff', '#fef08a', '#fbbf24', '#f97316']
+        : ['#fecaca', '#fb7185', '#ef4444', '#fb923c'];
+      this.sparks.push({
+        x,
+        y,
+        vx: Math.cos(ang) * speed,
+        vy: Math.sin(ang) * speed - 35,
+        life: 0,
+        maxLife: 0.18 + Math.random() * 0.24,
+        size: 1.8 + Math.random() * 2.8,
+        color: palette[Math.floor(Math.random() * palette.length)],
+      });
+    }
+  }
+
+  /** Huge celebratory confetti + sparkle burst when a kite is cut! */
+  public emitCutCelebration(x: number, y: number, isBoss: boolean): void {
+    const confettiCount = isBoss ? 68 : 38;
+    for (let i = 0; i < confettiCount; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const speed = 80 + Math.random() * (isBoss ? 340 : 250);
+      this.confetti.push({
+        x,
+        y,
+        vx: Math.cos(ang) * speed,
+        vy: Math.sin(ang) * speed - (60 + Math.random() * 120),
+        rot: Math.random() * Math.PI * 2,
+        rotSpeed: (Math.random() - 0.5) * 14,
+        w: 5 + Math.random() * 6,
+        h: 3 + Math.random() * 4,
+        life: 0,
+        maxLife: 1.2 + Math.random() * 1.1,
+        color: isBoss && Math.random() < 0.55
+          ? (Math.random() < 0.5 ? '#fde047' : '#f59e0b')
+          : CONFETTI_COLORS[Math.floor(Math.random() * CONFETTI_COLORS.length)],
+        flipPhase: Math.random() * Math.PI * 2,
+      });
+    }
+
+    this.emitClashSparks(x, y, true, isBoss ? 26 : 16);
+  }
+
+  /** Loose drifting feathers when a kite strikes a bird flock. */
+  public emitFeathers(x: number, y: number, count = 10): void {
+    const colors = ['#f8fafc', '#e2e8f0', '#cbd5e1', '#94a3b8'];
+    for (let i = 0; i < count; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const speed = 35 + Math.random() * 90;
+      this.feathers.push({
+        x,
+        y,
+        vx: Math.cos(ang) * speed,
+        vy: Math.sin(ang) * speed - 25,
+        rot: Math.random() * Math.PI * 2,
+        phase: Math.random() * Math.PI * 2,
+        life: 0,
+        maxLife: 1.0 + Math.random() * 0.7,
+        color: colors[Math.floor(Math.random() * colors.length)],
+      });
+    }
+  }
+
+  /** Spawns a crisp floating banner such as "KAI PO CHE!" */
+  public emitBanner(
+    text: string,
+    x: number,
+    y: number,
+    options?: { subtext?: string; color?: string; accent?: string; scale?: number; duration?: number }
+  ): void {
+    this.banners.push({
+      text,
+      subtext: options?.subtext,
+      x: Math.max(120, Math.min(this.width - 120, x)),
+      y: Math.max(96, Math.min(this.height - 150, y)),
+      vy: -56,
+      life: 0,
+      maxLife: options?.duration ?? 1.45,
+      color: options?.color ?? '#fff8e1',
+      accent: options?.accent ?? '#f59e0b',
+      scale: options?.scale ?? 1.0,
+    });
+  }
+
+  public update(dt: number, wind: WindState, duskFactor: number): void {
+    // Wind streaks
+    for (const s of this.windStreaks) {
+      s.x += wind.vector.x * s.speedScale * dt;
+      s.y += wind.vector.y * s.speedScale * dt;
+
+      if (s.x > this.width + 90) s.x = -90;
+      else if (s.x < -90) s.x = this.width + 90;
+      if (s.y < -60) s.y = this.height * 0.78;
+      else if (s.y > this.height * 0.82) s.y = -30;
+    }
+
+    // Rising sky lanterns (tukkal) appear gracefully as sunset deepens into dusk.
+    this.lanternSpawnTimer -= dt;
+    if (duskFactor > 0.22 && this.lanterns.length < Math.floor(3 + duskFactor * 6) && this.lanternSpawnTimer <= 0) {
+      this.lanternSpawnTimer = 2.6 + Math.random() * 3.5;
+      this.lanterns.push({
+        x: Math.random() * this.width,
+        y: this.height * 0.84,
+        speedY: 16 + Math.random() * 14,
+        size: 5 + Math.random() * 5,
+        phase: Math.random() * Math.PI * 2,
+        glow: Math.random() < 0.5 ? '#ffcf6b' : '#ff9f43',
+      });
+    }
+    for (let i = this.lanterns.length - 1; i >= 0; i--) {
+      const l = this.lanterns[i];
+      l.phase += dt * 1.4;
+      l.y -= l.speedY * dt;
+      l.x += (wind.vector.x * 0.2 + Math.sin(l.phase) * 9) * dt;
+      if (l.y < -40 || l.x < -40 || l.x > this.width + 40) {
+        this.lanterns.splice(i, 1);
+      }
+    }
+
+    // Sparks
+    for (let i = this.sparks.length - 1; i >= 0; i--) {
+      const sp = this.sparks[i];
+      sp.life += dt;
+      if (sp.life >= sp.maxLife) {
+        this.sparks.splice(i, 1);
+        continue;
+      }
+      sp.vy += 420 * dt;
+      sp.x += sp.vx * dt;
+      sp.y += sp.vy * dt;
+    }
+
+    // Confetti
+    for (let i = this.confetti.length - 1; i >= 0; i--) {
+      const c = this.confetti[i];
+      c.life += dt;
+      if (c.life >= c.maxLife) {
+        this.confetti.splice(i, 1);
+        continue;
+      }
+      c.vx += (wind.vector.x * 0.85 - c.vx * 1.6) * dt;
+      c.vy += (210 - c.vy * 0.7) * dt;
+      c.x += c.vx * dt;
+      c.y += c.vy * dt;
+      c.rot += c.rotSpeed * dt;
+      c.flipPhase += dt * 9.5;
+    }
+
+    // Feathers
+    for (let i = this.feathers.length - 1; i >= 0; i--) {
+      const f = this.feathers[i];
+      f.life += dt;
+      if (f.life >= f.maxLife) {
+        this.feathers.splice(i, 1);
+        continue;
+      }
+      f.phase += dt * 5.2;
+      f.vx += (wind.vector.x * 0.5 + Math.sin(f.phase) * 35 - f.vx * 1.9) * dt;
+      f.vy += (68 - f.vy * 1.6) * dt;
+      f.x += f.vx * dt;
+      f.y += f.vy * dt;
+      f.rot = Math.sin(f.phase) * 0.8;
+    }
+
+    // Floating banners
+    for (let i = this.banners.length - 1; i >= 0; i--) {
+      const b = this.banners[i];
+      b.life += dt;
+      if (b.life >= b.maxLife) {
+        this.banners.splice(i, 1);
+        continue;
+      }
+      b.y += b.vy * dt;
+      b.vy *= Math.exp(-dt * 2.1);
+    }
+  }
+
+  /** Renders subtle wind streaks & distant rising sky lanterns behind gameplay kites. */
+  public drawBackdropEffects(ctx: CanvasRenderingContext2D, wind: WindState): void {
+    // Wind streaks
+    const angle = wind.angle;
+    const speedFactor = Math.min(1.6, Math.max(0.6, wind.speed / 72));
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    for (const s of this.windStreaks) {
+      const len = s.length * speedFactor;
+      const grad = ctx.createLinearGradient(
+        s.x,
+        s.y,
+        s.x + cos * len,
+        s.y + sin * len
+      );
+      grad.addColorStop(0, 'rgba(255, 245, 220, 0)');
+      grad.addColorStop(0.5, `rgba(255, 245, 220, ${s.alpha * speedFactor})`);
+      grad.addColorStop(1, 'rgba(255, 245, 220, 0)');
+
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(s.x, s.y);
+      ctx.lineTo(s.x + cos * len, s.y + sin * len);
+      ctx.stroke();
+    }
+
+    // Distant warm glowing sky lanterns
+    for (const l of this.lanterns) {
+      const rad = ctx.createRadialGradient(l.x, l.y, 0.5, l.x, l.y, l.size * 3.8);
+      rad.addColorStop(0, 'rgba(255, 240, 175, 0.9)');
+      rad.addColorStop(0.35, 'rgba(255, 168, 76, 0.35)');
+      rad.addColorStop(1, 'rgba(255, 120, 40, 0)');
+      ctx.fillStyle = rad;
+      ctx.beginPath();
+      ctx.arc(l.x, l.y, l.size * 3.8, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = l.glow;
+      ctx.beginPath();
+      ctx.roundRect(l.x - l.size * 0.45, l.y - l.size * 0.65, l.size * 0.9, l.size * 1.25, 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  /** Renders sparks, confetti, feathers, and bold celebratory banners in foreground. */
+  public drawForegroundEffects(ctx: CanvasRenderingContext2D): void {
+    ctx.save();
+
+    // Feathers
+    for (const f of this.feathers) {
+      const alpha = Math.max(0, 1 - f.life / f.maxLife);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.translate(f.x, f.y);
+      ctx.rotate(f.rot);
+      ctx.fillStyle = f.color;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 6.5, 2.2, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Confetti
+    for (const c of this.confetti) {
+      const alpha = Math.max(0, 1 - Math.pow(c.life / c.maxLife, 1.8));
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.translate(c.x, c.y);
+      ctx.rotate(c.rot);
+      ctx.scale(1, Math.cos(c.flipPhase));
+      ctx.fillStyle = c.color;
+      ctx.fillRect(-c.w * 0.5, -c.h * 0.5, c.w, c.h);
+      ctx.restore();
+    }
+
+    // Sparks (glowing streaks)
+    ctx.lineCap = 'round';
+    for (const sp of this.sparks) {
+      const alpha = Math.max(0, 1 - sp.life / sp.maxLife);
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = sp.color;
+      ctx.lineWidth = sp.size;
+      ctx.beginPath();
+      ctx.moveTo(sp.x, sp.y);
+      ctx.lineTo(sp.x - sp.vx * 0.032, sp.y - sp.vy * 0.032);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+
+    // Floating celebratory banners
+    for (const b of this.banners) {
+      const t = b.life / b.maxLife;
+      const pop = t < 0.14 ? 0.4 + Math.sin((t / 0.14) * (Math.PI * 0.5)) * 0.78 : t < 0.24 ? 1.18 - ((t - 0.14) / 0.1) * 0.18 : 1.0;
+      const alpha = t > 0.65 ? Math.max(0, 1 - (t - 0.65) / 0.35) : 1;
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.translate(b.x, b.y);
+      ctx.scale(pop * b.scale, pop * b.scale);
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '900 32px "Palatino Linotype", "Book Antiqua", Georgia, serif';
+
+      // Crisp thick dark-saffron stroke for effortless sunset readability
+      ctx.lineWidth = 7;
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = 'rgba(42, 16, 26, 0.85)';
+      ctx.strokeText(b.text, 0, 0);
+
+      // Subtle glowing accent drop
+      ctx.shadowColor = b.accent;
+      ctx.shadowBlur = 16;
+      ctx.fillStyle = b.color;
+      ctx.fillText(b.text, 0, 0);
+      ctx.shadowBlur = 0;
+
+      if (b.subtext) {
+        ctx.font = '700 14px "Avenir Next", "Segoe UI", system-ui, sans-serif';
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = 'rgba(28, 12, 22, 0.85)';
+        ctx.strokeText(b.subtext, 0, 28);
+        ctx.fillStyle = '#fde68a';
+        ctx.fillText(b.subtext, 0, 28);
+      }
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+}

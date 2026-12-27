@@ -1,0 +1,1164 @@
+/**
+ * High-craft 2D Canvas renderer for Kai Po Che! — Uttarayan Physics Duel.
+ * Draws the layered Ahmedabad golden-hour sunset, parallax clouds, distant festival kites,
+ * Old-City domes/terraces/agaasi rooftops, fairy string lights, rooftop kite flyers,
+ * glowing catenary manjha strings, detailed Indian fighter kites (patang) with
+ * Verlet ribbon tails, bird flocks, and diegetic visual feedback.
+ */
+
+import { type Vec2, type VerletNode, type WindState, clamp, lerp } from '../engine/Physics.ts';
+import type { BirdFlock, Kite } from '../entities/Kite.ts';
+import type { ParticleSystem } from '../entities/ParticleSystem.ts';
+
+interface Cloud {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  layer: 0 | 1;
+  speedScale: number;
+  puffs: { ox: number; oy: number; r: number }[];
+}
+
+interface DistantKite {
+  x: number;
+  y: number;
+  size: number;
+  phase: number;
+  speed: number;
+  depth: 0 | 1;
+  color: string;
+}
+
+interface Building {
+  x: number;
+  w: number;
+  h: number;
+  type: 'flat' | 'dome' | 'minaret' | 'tank' | 'stair' | 'arch';
+  windows: { rx: number; ry: number; lit: boolean; warm: string }[];
+}
+
+interface StringLight {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  sag: number;
+  bulbs: number;
+  phase: number;
+}
+
+export interface RenderState {
+  width: number;
+  height: number;
+  rooftopY: number;
+  time: number;
+  duskFactor: number;
+  wind: WindState;
+  player: Kite | null;
+  rivals: Kite[];
+  cutKites: Kite[];
+  birds: BirdFlock[];
+  particles: ParticleSystem;
+  shakeX: number;
+  shakeY: number;
+  activeClashes: { point: Vec2; winning: boolean; intensity: number }[];
+  pointerPos: Vec2 | null;
+  showReticle: boolean;
+  isPlaying: boolean;
+  isMenu: boolean;
+}
+
+function mixRgb(a: [number, number, number], b: [number, number, number], t: number): string {
+  const c = clamp(t, 0, 1);
+  const r = Math.round(lerp(a[0], b[0], c));
+  const g = Math.round(lerp(a[1], b[1], c));
+  const bl = Math.round(lerp(a[2], b[2], c));
+  return `rgb(${r}, ${g}, ${bl})`;
+}
+
+function seededRand(seed: number): () => number {
+  let s = seed >>> 0;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+export class Renderer {
+  private width = 1280;
+  private height = 720;
+  private rooftopY = 640;
+
+  private clouds: Cloud[] = [];
+  private distantKites: DistantKite[] = [];
+  private farSkyline: Building[] = [];
+  private midSkyline: Building[] = [];
+  private foregroundRoofs: Building[] = [];
+  private stringLights: StringLight[] = [];
+  private stars: { x: number; y: number; r: number; phase: number }[] = [];
+
+  public resize(width: number, height: number, rooftopY: number): void {
+    this.width = width;
+    this.height = height;
+    this.rooftopY = rooftopY;
+    this.buildSceneGeometry();
+  }
+
+  private buildSceneGeometry(): void {
+    const rand = seededRand(20260114); // Makar Sankranti seed!
+    const w = this.width;
+    const h = this.height;
+    const ry = this.rooftopY;
+
+    // 1. Stars (emerge softly during high waves / dusk)
+    this.stars = [];
+    for (let i = 0; i < 42; i++) {
+      this.stars.push({
+        x: rand() * w,
+        y: rand() * (ry * 0.52),
+        r: 0.7 + rand() * 1.4,
+        phase: rand() * Math.PI * 2,
+      });
+    }
+
+    // 2. Parallax sunlit clouds
+    this.clouds = [];
+    for (let i = 0; i < 9; i++) {
+      const layer: 0 | 1 = i < 5 ? 0 : 1;
+      const cw = (layer === 0 ? 150 : 210) + rand() * 140;
+      const ch = layer === 0 ? 34 : 46;
+      const puffCount = 4 + Math.floor(rand() * 3);
+      const puffs: { ox: number; oy: number; r: number }[] = [];
+      for (let p = 0; p < puffCount; p++) {
+        const t = p / (puffCount - 1) - 0.5;
+        puffs.push({
+          ox: t * cw * 0.85,
+          oy: (Math.abs(t) * 14) - rand() * 10,
+          r: ch * (0.55 + (1 - Math.abs(t) * 1.3) * 0.45 + rand() * 0.16),
+        });
+      }
+      this.clouds.push({
+        x: rand() * (w + 300) - 150,
+        y: (layer === 0 ? 0.14 : 0.30) * h + rand() * (h * 0.22),
+        w: cw,
+        h: ch,
+        layer,
+        speedScale: layer === 0 ? 0.14 : 0.27,
+        puffs,
+      });
+    }
+
+    // 3. Distant festival kites filling Ahmedabad's horizon
+    const distantPalette = [
+      'rgba(108, 39, 68, 0.48)',
+      'rgba(130, 56, 46, 0.44)',
+      'rgba(71, 41, 84, 0.46)',
+      'rgba(164, 79, 52, 0.40)',
+      'rgba(58, 71, 98, 0.45)',
+    ];
+    this.distantKites = [];
+    const dkCount = Math.max(18, Math.floor(w / 52));
+    for (let i = 0; i < dkCount; i++) {
+      const depth: 0 | 1 = rand() < 0.6 ? 0 : 1;
+      this.distantKites.push({
+        x: rand() * w,
+        y: 0.12 * h + rand() * (ry * 0.62 - 0.12 * h),
+        size: depth === 0 ? 4.5 + rand() * 3.5 : 8 + rand() * 5,
+        phase: rand() * Math.PI * 2,
+        speed: depth === 0 ? 0.25 + rand() * 0.2 : 0.45 + rand() * 0.3,
+        depth,
+        color: distantPalette[Math.floor(rand() * distantPalette.length)],
+      });
+    }
+
+    // 4. Far Ahmedabad heritage skyline (domes, minarets, subtle horizon blocks)
+    this.farSkyline = [];
+    let fx = -20;
+    while (fx < w + 60) {
+      const bw = 42 + rand() * 68;
+      const bh = 58 + rand() * 92;
+      const roll = rand();
+      const type: Building['type'] =
+        roll < 0.12 ? 'dome' : roll < 0.19 ? 'minaret' : roll < 0.30 ? 'arch' : 'flat';
+      this.farSkyline.push({ x: fx, w: type === 'minaret' ? 20 + rand() * 10 : bw, h: type === 'minaret' ? bh + 44 : bh, type, windows: [] });
+      fx += (type === 'minaret' ? 24 : bw) - 6 + rand() * 12;
+    }
+
+    // 5. Midground Pol rooftops & glowing warm apartment windows
+    this.midSkyline = [];
+    let mx = -18;
+    const warmColors = ['#ffd97d', '#ffb347', '#ffe8a3', '#f4a261'];
+    while (mx < w + 40) {
+      const bw = 56 + rand() * 88;
+      const bh = 42 + rand() * 76;
+      const type: Building['type'] = rand() < 0.2 ? 'stair' : rand() < 0.36 ? 'tank' : 'flat';
+      const windows: Building['windows'] = [];
+      const cols = Math.floor(bw / 16);
+      const rows = Math.floor(bh / 22);
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          if (rand() < 0.42) {
+            windows.push({
+              rx: 9 + c * 15 + (rand() - 0.5) * 2,
+              ry: 12 + r * 20,
+              lit: rand() < 0.68,
+              warm: warmColors[Math.floor(rand() * warmColors.length)],
+            });
+          }
+        }
+      }
+      this.midSkyline.push({ x: mx, w: bw, h: bh, type, windows });
+      mx += bw - 4;
+    }
+
+    // 6. Foreground Agaasi (rooftop terraces) along bottom
+    this.foregroundRoofs = [];
+    let rx = -10;
+    const terraceLevels = [0, 14, -8, 10, 4, -6, 16];
+    let idx = 0;
+    while (rx < w + 30) {
+      const bw = 110 + rand() * 115;
+      const baseH = h - ry + terraceLevels[idx % terraceLevels.length];
+      const roll = rand();
+      const type: Building['type'] = roll < 0.32 ? 'tank' : roll < 0.58 ? 'stair' : 'flat';
+      const windows: Building['windows'] = [];
+      const wCols = Math.floor(bw / 26);
+      for (let c = 0; c < wCols; c++) {
+        if (rand() < 0.48) {
+          windows.push({
+            rx: 14 + c * 25,
+            ry: 22 + rand() * 14,
+            lit: true,
+            warm: warmColors[Math.floor(rand() * warmColors.length)],
+          });
+        }
+      }
+      this.foregroundRoofs.push({ x: rx, w: bw, h: Math.max(36, baseH), type, windows });
+      rx += bw - 2;
+      idx++;
+    }
+
+    // 7. Festive sagging fairy string lights spanning rooftops
+    this.stringLights = [];
+    for (let i = 0; i < this.foregroundRoofs.length - 1; i++) {
+      const a = this.foregroundRoofs[i];
+      const b = this.foregroundRoofs[i + 1];
+      if (i % 2 === 0 || rand() < 0.65) {
+        this.stringLights.push({
+          x1: a.x + a.w * 0.65,
+          y1: h - a.h - 2,
+          x2: b.x + b.w * 0.35,
+          y2: h - b.h - 2,
+          sag: 16 + rand() * 20,
+          bulbs: 7 + Math.floor(rand() * 5),
+          phase: rand() * Math.PI * 2,
+        });
+      }
+    }
+  }
+
+  public render(ctx: CanvasRenderingContext2D, state: RenderState): void {
+    const { width, height, shakeX, shakeY } = state;
+
+    ctx.save();
+    // Apply subtle micro screen shake during Pench cuts & snaps.
+    ctx.translate(shakeX, shakeY);
+
+    this.drawSky(ctx, state);
+    this.drawSun(ctx, state);
+    this.drawClouds(ctx, state, 0);
+    this.drawDistantKites(ctx, state, 0);
+    this.drawFarSkyline(ctx, state);
+    this.drawClouds(ctx, state, 1);
+    this.drawDistantKites(ctx, state, 1);
+
+    // Subtle backdrop wind streaks and rising evening lanterns
+    state.particles.drawBackdropEffects(ctx, state.wind);
+
+    this.drawMidSkyline(ctx, state);
+
+    // Cut kites drift gracefully behind/among active kites
+    for (const cut of state.cutKites) {
+      this.drawCutKite(ctx, cut);
+    }
+
+    // Active strings first so kites always read clearly above crossing lines
+    for (const rival of state.rivals) {
+      this.drawString(ctx, rival, state.time, false);
+    }
+    if (state.player && state.player.state === 'active') {
+      this.drawString(ctx, state.player, state.time, true);
+    }
+
+    // Bird flocks flying across sky
+    for (const flock of state.birds) {
+      this.drawBirdFlock(ctx, flock);
+    }
+
+    // Active Pench clash spark halos directly on intersections
+    for (const clash of state.activeClashes) {
+      this.drawClashHalo(ctx, clash.point, clash.winning, clash.intensity, state.time);
+    }
+
+    // Rival kites
+    for (const rival of state.rivals) {
+      this.drawKite(ctx, rival, state.time);
+    }
+
+    // Player kite drawn on top with crisp silhouette clarity
+    if (state.player && state.player.state === 'active') {
+      this.drawKite(ctx, state.player, state.time);
+    }
+
+    // Subtle cursor target reticle when playing with pointer
+    if (state.isPlaying && state.showReticle && state.pointerPos && state.player?.state === 'active') {
+      this.drawReticle(ctx, state.pointerPos, state.player, state.time);
+    }
+
+    // Foreground rooftops, marigold bunting, fairy lights & kite flyers
+    this.drawForegroundRooftops(ctx, state);
+    this.drawFlyers(ctx, state);
+
+    // Particles (sparks, confetti, feathers, "KAI PO CHE!" banners)
+    state.particles.drawForegroundEffects(ctx);
+
+    ctx.restore();
+
+    // Screen-edge diegetic tension vignette when player is dangerously close to snapping
+    if (state.isPlaying && state.player && state.player.state === 'active' && state.player.tension > 72) {
+      this.drawTensionVignette(ctx, width, height, state.player.tension, state.time);
+    }
+  }
+
+  private drawSky(ctx: CanvasRenderingContext2D, state: RenderState): void {
+    const { width, height, duskFactor, time } = state;
+    const grad = ctx.createLinearGradient(0, 0, 0, height);
+    grad.addColorStop(0, mixRgb([37, 42, 92], [18, 17, 48], duskFactor));
+    grad.addColorStop(0.28, mixRgb([126, 62, 108], [67, 32, 82], duskFactor));
+    grad.addColorStop(0.56, mixRgb([217, 94, 72], [156, 54, 76], duskFactor));
+    grad.addColorStop(0.80, mixRgb([247, 165, 76], [225, 114, 62], duskFactor));
+    grad.addColorStop(1, mixRgb([255, 224, 152], [244, 165, 92], duskFactor));
+
+    ctx.fillStyle = grad;
+    ctx.fillRect(-20, -20, width + 40, height + 40);
+
+    // Delicate twilight stars emerge as waves progress
+    const starVis = clamp((duskFactor - 0.15) * 1.15, 0, 0.85);
+    if (starVis > 0.02) {
+      ctx.fillStyle = '#fffbeb';
+      for (const s of this.stars) {
+        const twinkle = 0.45 + 0.55 * Math.sin(time * 2.2 + s.phase);
+        ctx.globalAlpha = starVis * twinkle;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  private drawSun(ctx: CanvasRenderingContext2D, state: RenderState): void {
+    const { width, rooftopY, duskFactor, time } = state;
+    const sunX = width * 0.5;
+    const sunY = lerp(rooftopY * 0.72, rooftopY * 0.90, duskFactor);
+    const sunR = Math.min(width, rooftopY) * 0.135;
+
+    // Outer warm atmospheric glow
+    const outer = ctx.createRadialGradient(sunX, sunY, sunR * 0.3, sunX, sunY, sunR * 4.4);
+    outer.addColorStop(0, 'rgba(255, 241, 178, 0.72)');
+    outer.addColorStop(0.28, 'rgba(255, 186, 86, 0.34)');
+    outer.addColorStop(0.65, 'rgba(235, 108, 68, 0.10)');
+    outer.addColorStop(1, 'rgba(235, 108, 68, 0)');
+    ctx.fillStyle = outer;
+    ctx.beginPath();
+    ctx.arc(sunX, sunY, sunR * 4.4, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Subtle concentric festival halo rings pulsing gently
+    ctx.strokeStyle = 'rgba(255, 232, 168, 0.13)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(sunX, sunY, sunR * (1.42 + Math.sin(time * 0.7) * 0.04), 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Sun disc gradient
+    const disc = ctx.createLinearGradient(sunX, sunY - sunR, sunX, sunY + sunR);
+    disc.addColorStop(0, '#fffce0');
+    disc.addColorStop(0.55, '#ffd166');
+    disc.addColorStop(1, '#f77f3c');
+    ctx.fillStyle = disc;
+    ctx.beginPath();
+    ctx.arc(sunX, sunY, sunR, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  private drawClouds(ctx: CanvasRenderingContext2D, state: RenderState, layer: 0 | 1): void {
+    const { width, wind, time, duskFactor } = state;
+    const baseColor =
+      layer === 0
+        ? mixRgb([196, 114, 118], [108, 56, 98], duskFactor)
+        : mixRgb([238, 152, 102], [156, 78, 92], duskFactor);
+    const rimColor =
+      layer === 0
+        ? mixRgb([255, 212, 156], [244, 148, 108], duskFactor)
+        : mixRgb([255, 232, 178], [250, 172, 112], duskFactor);
+
+    for (const c of this.clouds) {
+      if (c.layer !== layer) continue;
+      // Seamless wrap driven slowly by live wind horizontal component.
+      const drift = (wind.vector.x * 0.25 + 14) * c.speedScale;
+      const span = width + c.w * 2.2;
+      const x = (((c.x + drift * time) % span) + span) % span - c.w * 1.1;
+
+      ctx.save();
+      ctx.globalAlpha = layer === 0 ? 0.54 : 0.42;
+      const baseSpanW = c.w * 0.96;
+      const baseSpanH = c.h * 0.44;
+      // Underside sunlit rim
+      ctx.fillStyle = rimColor;
+      ctx.beginPath();
+      ctx.ellipse(x, c.y + baseSpanH * 0.52 + 4, baseSpanW * 0.52, baseSpanH * 0.42, 0, 0, Math.PI * 2);
+      for (const p of c.puffs) {
+        ctx.moveTo(x + p.ox + p.r * 1.15, c.y + p.oy + 5);
+        ctx.ellipse(x + p.ox, c.y + p.oy + 5, p.r * 1.15, p.r * 0.72, 0, 0, Math.PI * 2);
+      }
+      ctx.fill();
+
+      // Main cloud body with softly flattened sunset base
+      ctx.fillStyle = baseColor;
+      ctx.beginPath();
+      ctx.ellipse(x, c.y + baseSpanH * 0.46, baseSpanW * 0.54, baseSpanH * 0.46, 0, 0, Math.PI * 2);
+      for (const p of c.puffs) {
+        ctx.moveTo(x + p.ox + p.r * 1.12, c.y + p.oy);
+        ctx.ellipse(x + p.ox, c.y + p.oy, p.r * 1.12, p.r * 0.68, 0, 0, Math.PI * 2);
+      }
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  private drawDistantKites(ctx: CanvasRenderingContext2D, state: RenderState, depth: 0 | 1): void {
+    const { time, wind } = state;
+    ctx.save();
+    for (const dk of this.distantKites) {
+      if (dk.depth !== depth) continue;
+      const px = dk.x + Math.sin(time * dk.speed + dk.phase) * (10 + depth * 8) + wind.vector.x * 0.04;
+      const py = dk.y + Math.cos(time * dk.speed * 0.8 + dk.phase) * (6 + depth * 5);
+      const tilt = Math.sin(time * 1.5 + dk.phase) * 0.22 + wind.vector.x * 0.002;
+      const s = dk.size;
+
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(tilt);
+      ctx.fillStyle = dk.color;
+      ctx.beginPath();
+      ctx.moveTo(0, -s);
+      ctx.lineTo(s * 0.72, 0);
+      ctx.lineTo(0, s);
+      ctx.lineTo(-s * 0.72, 0);
+      ctx.closePath();
+      ctx.fill();
+
+      // Tiny wispy tail triangle
+      ctx.beginPath();
+      ctx.moveTo(0, s * 0.9);
+      ctx.lineTo(s * 0.28, s * 1.38);
+      ctx.lineTo(-s * 0.28, s * 1.38);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  private drawFarSkyline(ctx: CanvasRenderingContext2D, state: RenderState): void {
+    const { height, rooftopY, duskFactor } = state;
+    const baseY = rooftopY + 26;
+    ctx.save();
+    ctx.fillStyle = mixRgb([122, 54, 78], [58, 28, 62], duskFactor);
+
+    for (const b of this.farSkyline) {
+      const topY = baseY - b.h;
+      ctx.fillRect(b.x, topY, b.w, height - topY + 20);
+
+      if (b.type === 'dome') {
+        const cx = b.x + b.w * 0.5;
+        const r = b.w * 0.36;
+        ctx.beginPath();
+        ctx.arc(cx, topY, r, Math.PI, 0);
+        ctx.fill();
+        // Finial spire
+        ctx.fillRect(cx - 1.5, topY - r - 12, 3, 14);
+        // Side corner chhatri turrets
+        ctx.fillRect(b.x + 2, topY - 12, 6, 12);
+        ctx.fillRect(b.x + b.w - 8, topY - 12, 6, 12);
+      } else if (b.type === 'minaret') {
+        const cx = b.x + b.w * 0.5;
+        ctx.beginPath();
+        ctx.arc(cx, topY, b.w * 0.45, Math.PI, 0);
+        ctx.fill();
+        ctx.fillRect(b.x - 3, topY + 18, b.w + 6, 4);
+        ctx.fillRect(cx - 1, topY - b.w * 0.45 - 14, 2, 16);
+      } else if (b.type === 'arch') {
+        ctx.fillRect(b.x + 6, topY - 8, b.w - 12, 8);
+        ctx.beginPath();
+        ctx.arc(b.x + b.w * 0.5, topY - 8, b.w * 0.16, Math.PI, 0);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  private drawMidSkyline(ctx: CanvasRenderingContext2D, state: RenderState): void {
+    const { height, rooftopY, duskFactor } = state;
+    const baseY = rooftopY + 34;
+    ctx.save();
+    ctx.fillStyle = mixRgb([70, 30, 52], [32, 16, 40], duskFactor);
+
+    for (const b of this.midSkyline) {
+      const topY = baseY - b.h;
+      ctx.fillRect(b.x, topY, b.w, height - topY + 20);
+
+      if (b.type === 'tank') {
+        // Classic rooftop water tank silhouette
+        ctx.fillRect(b.x + b.w * 0.25, topY - 14, 18, 14);
+        ctx.fillRect(b.x + b.w * 0.25 - 2, topY - 16, 22, 3);
+      } else if (b.type === 'stair') {
+        ctx.fillRect(b.x + b.w * 0.58, topY - 18, 24, 18);
+      }
+
+      // Warm lit Pol apartment windows
+      const winAlpha = clamp(0.32 + duskFactor * 0.56, 0.3, 0.9);
+      for (const win of b.windows) {
+        if (!win.lit) continue;
+        ctx.globalAlpha = winAlpha;
+        ctx.fillStyle = win.warm;
+        ctx.fillRect(b.x + win.rx, topY + win.ry, 5, 7);
+      }
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = mixRgb([70, 30, 52], [32, 16, 40], duskFactor);
+    }
+    ctx.restore();
+  }
+
+  private drawForegroundRooftops(ctx: CanvasRenderingContext2D, state: RenderState): void {
+    const { height, duskFactor, time } = state;
+    const silColor = mixRgb([34, 16, 30], [16, 9, 24], duskFactor);
+
+    ctx.save();
+    ctx.fillStyle = silColor;
+
+    for (const roof of this.foregroundRoofs) {
+      const topY = height - roof.h;
+      // Main terrace block + parapet lip
+      ctx.fillRect(roof.x, topY, roof.w, roof.h + 24);
+      ctx.fillRect(roof.x - 2, topY - 4, roof.w + 4, 5);
+
+      // Decorative parapet cutouts
+      for (let px = roof.x + 12; px < roof.x + roof.w - 16; px += 22) {
+        ctx.fillRect(px, topY - 8, 10, 4);
+      }
+
+      if (roof.type === 'tank') {
+        const tx = roof.x + roof.w * 0.16;
+        ctx.fillRect(tx, topY - 26, 22, 22);
+        ctx.fillRect(tx - 2, topY - 28, 26, 3);
+      } else if (roof.type === 'stair') {
+        const sx = roof.x + roof.w * 0.68;
+        ctx.fillRect(sx, topY - 24, 30, 20);
+        ctx.fillRect(sx - 3, topY - 27, 36, 4);
+      }
+
+      // Warm terrace doorway / window glow
+      for (const win of roof.windows) {
+        ctx.fillStyle = win.warm;
+        ctx.globalAlpha = 0.58 + duskFactor * 0.3;
+        ctx.fillRect(roof.x + win.rx, topY + win.ry, 8, 11);
+      }
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = silColor;
+    }
+
+    // Festive marigold bunting & fairy string lights connecting terraces
+    for (const sl of this.stringLights) {
+      ctx.strokeStyle = 'rgba(20, 10, 22, 0.72)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      const midX = (sl.x1 + sl.x2) * 0.5;
+      const midY = (sl.y1 + sl.y2) * 0.5 + sl.sag;
+      ctx.moveTo(sl.x1, sl.y1);
+      ctx.quadraticCurveTo(midX, midY, sl.x2, sl.y2);
+      ctx.stroke();
+
+      for (let i = 1; i < sl.bulbs; i++) {
+        const t = i / sl.bulbs;
+        const bx = (1 - t) * (1 - t) * sl.x1 + 2 * (1 - t) * t * midX + t * t * sl.x2;
+        const by = (1 - t) * (1 - t) * sl.y1 + 2 * (1 - t) * t * midY + t * t * sl.y2;
+
+        // Festive pennant triangle on alternate points
+        if (i % 2 === 1) {
+          ctx.fillStyle = i % 4 === 1 ? '#f59e0b' : '#e11d48';
+          ctx.globalAlpha = 0.76;
+          ctx.beginPath();
+          ctx.moveTo(bx - 4, by);
+          ctx.lineTo(bx + 4, by);
+          ctx.lineTo(bx, by + 7);
+          ctx.closePath();
+          ctx.fill();
+          ctx.globalAlpha = 1;
+        }
+
+        // Glowing warm fairy bulb
+        const twinkle = 0.65 + 0.35 * Math.sin(time * 3.4 + sl.phase + i * 1.3);
+        const halo = ctx.createRadialGradient(bx, by + 1, 0.5, bx, by + 1, 9.5);
+        halo.addColorStop(0, `rgba(255, 240, 175, ${0.85 * twinkle})`);
+        halo.addColorStop(0.45, `rgba(255, 172, 68, ${0.38 * twinkle})`);
+        halo.addColorStop(1, 'rgba(255, 140, 40, 0)');
+        ctx.fillStyle = halo;
+        ctx.beginPath();
+        ctx.arc(bx, by + 1, 9.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#fff9db';
+        ctx.beginPath();
+        ctx.arc(bx, by + 1, 2.0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  private drawFlyers(ctx: CanvasRenderingContext2D, state: RenderState): void {
+    // Draw subtle rival flyers first
+    for (const r of state.rivals) {
+      this.drawSingleFlyer(ctx, r, false, state.time);
+    }
+    if (state.player) {
+      this.drawSingleFlyer(ctx, state.player, true, state.time);
+    }
+  }
+
+  private drawSingleFlyer(ctx: CanvasRenderingContext2D, kite: Kite, isPlayer: boolean, time: number): void {
+    const ax = kite.anchor.x;
+    const ay = kite.anchor.y;
+    const lean = kite.state === 'active'
+      ? (kite.isKheench ? -0.26 : 0.08) * (kite.pos.x >= ax ? 1 : -1)
+      : 0.16;
+
+    ctx.save();
+    ctx.translate(ax, ay + 18);
+    ctx.scale(isPlayer ? 1.05 : 0.78, isPlayer ? 1.05 : 0.78);
+
+    // Subtle warm golden aura under player when pulling Kheench!
+    if (isPlayer && kite.state === 'active' && kite.isKheench) {
+      const aura = ctx.createRadialGradient(0, -18, 2, 0, -18, 30);
+      aura.addColorStop(0, kite.tension > 80 ? 'rgba(239, 68, 68, 0.55)' : 'rgba(251, 191, 36, 0.48)');
+      aura.addColorStop(1, 'rgba(251, 191, 36, 0)');
+      ctx.fillStyle = aura;
+      ctx.beginPath();
+      ctx.arc(0, -18, 30, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.rotate(lean);
+    ctx.fillStyle = isPlayer ? '#0e0718' : 'rgba(22, 11, 26, 0.85)';
+
+    // Silhouette torso
+    ctx.beginPath();
+    ctx.roundRect(-6.5, -24, 13, 24, 5);
+    ctx.fill();
+    // Head
+    ctx.beginPath();
+    ctx.arc(0, -31, 6.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Arms lifted toward kite string
+    const pullY = kite.isKheench ? Math.sin(time * 28) * 1.6 : 0;
+    ctx.strokeStyle = isPlayer ? '#0e0718' : 'rgba(22, 11, 26, 0.85)';
+    ctx.lineWidth = 4.2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(0, -21);
+    ctx.lineTo(kite.pos.x >= ax ? 10 : -10, -26 + pullY);
+    ctx.stroke();
+
+    // Tiny wooden firki (spool) glow accent on player
+    if (isPlayer) {
+      ctx.fillStyle = '#f59e0b';
+      ctx.beginPath();
+      ctx.arc(kite.pos.x >= ax ? -8 : 8, -14, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  private drawString(
+    ctx: CanvasRenderingContext2D,
+    kite: Kite,
+    time: number,
+    isPlayer: boolean
+  ): void {
+    const pts = kite.stringPoints;
+    if (pts.length < 2) return;
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    const buildPath = () => {
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length - 1; i++) {
+        const xc = (pts[i].x + pts[i + 1].x) * 0.5;
+        const yc = (pts[i].y + pts[i + 1].y) * 0.5;
+        ctx.quadraticCurveTo(pts[i].x, pts[i].y, xc, yc);
+      }
+      const last = pts[pts.length - 1];
+      ctx.lineTo(last.x, last.y);
+    };
+
+    const tensionNorm = kite.tension / 100;
+
+    if (isPlayer) {
+      if (kite.isKheench) {
+        // Golden glow escalating to hot crimson pulse near snap!
+        const danger = clamp((tensionNorm - 0.72) / 0.28, 0, 1);
+        const pulse = 0.8 + 0.2 * Math.sin(time * (danger > 0.2 ? 26 : 14));
+        const glowColor =
+          danger > 0.05
+            ? `rgba(${Math.round(lerp(251, 244, danger))}, ${Math.round(lerp(191, 63, danger))}, ${Math.round(lerp(36, 74, danger))}, ${0.72 * pulse})`
+            : 'rgba(251, 191, 36, 0.72)';
+
+        buildPath();
+        ctx.strokeStyle = glowColor;
+        ctx.lineWidth = 5.5 + tensionNorm * 3.5;
+        ctx.stroke();
+
+        buildPath();
+        ctx.strokeStyle = danger > 0.65 ? '#ffe4e6' : '#fffdf0';
+        ctx.lineWidth = 2.1;
+        ctx.stroke();
+      } else {
+        // Relaxed Dheel string — subtle crisp ivory thread
+        buildPath();
+        ctx.strokeStyle = 'rgba(255, 248, 230, 0.34)';
+        ctx.lineWidth = 3.2;
+        ctx.stroke();
+
+        buildPath();
+        ctx.strokeStyle = 'rgba(255, 250, 235, 0.84)';
+        ctx.lineWidth = 1.45;
+        ctx.stroke();
+      }
+    } else {
+      const telegraph = kite.telegraphTimer > 0;
+      if (kite.isKheench || telegraph || kite.clashHeat > 0.1) {
+        const pulse = telegraph ? 0.55 + 0.45 * Math.sin(time * 32) : 0.75;
+        buildPath();
+        ctx.strokeStyle =
+          kite.kind === 'boss'
+            ? `rgba(253, 224, 71, ${0.68 * pulse})`
+            : `rgba(244, 63, 94, ${0.65 * pulse})`;
+        ctx.lineWidth = 4.6;
+        ctx.stroke();
+
+        buildPath();
+        ctx.strokeStyle = kite.kind === 'boss' ? '#fefce8' : '#ffe4e6';
+        ctx.lineWidth = 1.65;
+        ctx.stroke();
+      } else {
+        buildPath();
+        ctx.strokeStyle = 'rgba(30, 18, 28, 0.55)';
+        ctx.lineWidth = 2.0;
+        ctx.stroke();
+
+        buildPath();
+        ctx.strokeStyle = 'rgba(255, 228, 200, 0.45)';
+        ctx.lineWidth = 1.05;
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  private drawKite(ctx: CanvasRenderingContext2D, kite: Kite, time: number): void {
+    ctx.save();
+    ctx.globalAlpha = kite.alpha * (kite.spawnProtection > 1.2 ? 0.72 : 1);
+
+    // Draw Verlet tails behind kite body
+    this.drawVerletTail(ctx, kite.tailNodes, kite.palette.tailA, kite.palette.tailB, kite.kind === 'boss' ? 4.4 : 3.2);
+    if (kite.tailNodesRight.length > 0) {
+      this.drawVerletTail(ctx, kite.tailNodesRight, kite.palette.tailB, kite.palette.tailA, 4.0);
+    }
+
+    ctx.translate(kite.pos.x, kite.pos.y);
+    ctx.rotate(kite.angle);
+
+    const s = kite.size;
+    const hw = s * 0.78;
+    const topY = -s * 0.92;
+    const botY = s * 0.98;
+
+    // Boss sovereign golden halo aura
+    if (kite.kind === 'boss') {
+      const aura = ctx.createRadialGradient(0, 0, s * 0.35, 0, 0, s * 1.9);
+      aura.addColorStop(0, 'rgba(253, 224, 71, 0.42)');
+      aura.addColorStop(0.6, 'rgba(245, 158, 11, 0.16)');
+      aura.addColorStop(1, 'rgba(245, 158, 11, 0)');
+      ctx.fillStyle = aura;
+      ctx.beginPath();
+      ctx.arc(0, 0, s * 1.9, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Player subtle halo so it stays unmistakably readable during crowded clashes
+    if (kite.kind === 'player') {
+      const glowR = kite.isKheench ? s * 1.65 : s * 1.28;
+      const aura = ctx.createRadialGradient(0, 0, s * 0.25, 0, 0, glowR);
+      aura.addColorStop(0, kite.isKheench ? 'rgba(251, 191, 36, 0.42)' : 'rgba(56, 189, 248, 0.24)');
+      aura.addColorStop(1, 'rgba(56, 189, 248, 0)');
+      ctx.fillStyle = aura;
+      ctx.beginPath();
+      ctx.arc(0, 0, glowR, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Lower traditional triangular paper skirt (puch)
+    ctx.fillStyle = kite.palette.accent;
+    ctx.beginPath();
+    ctx.moveTo(0, botY - s * 0.18);
+    ctx.lineTo(s * 0.26, botY + s * 0.24);
+    ctx.lineTo(-s * 0.26, botY + s * 0.24);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = kite.palette.outline;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    // Main diamond paper silhouette (slightly curved upper cheeks like classic patang)
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(0, topY);
+    ctx.quadraticCurveTo(hw * 0.72, topY * 0.45, hw, 0);
+    ctx.lineTo(0, botY);
+    ctx.lineTo(-hw, 0);
+    ctx.quadraticCurveTo(-hw * 0.72, topY * 0.45, 0, topY);
+    ctx.closePath();
+    ctx.fillStyle = kite.palette.primary;
+    ctx.fill();
+    ctx.clip();
+
+    // Traditional two-tone diagonal / chevron patang artwork
+    ctx.fillStyle = kite.palette.secondary;
+    if (kite.kind === 'player') {
+      // Bold peacock & marigold chevron band
+      ctx.beginPath();
+      ctx.moveTo(-hw, -s * 0.1);
+      ctx.lineTo(0, -s * 0.56);
+      ctx.lineTo(hw, -s * 0.1);
+      ctx.lineTo(hw, s * 0.22);
+      ctx.lineTo(0, -s * 0.24);
+      ctx.lineTo(-hw, s * 0.22);
+      ctx.closePath();
+      ctx.fill();
+
+      // Crimson top crest triangle
+      ctx.fillStyle = kite.palette.accent;
+      ctx.beginPath();
+      ctx.moveTo(0, topY);
+      ctx.lineTo(hw * 0.58, topY * 0.34);
+      ctx.lineTo(-hw * 0.58, topY * 0.34);
+      ctx.closePath();
+      ctx.fill();
+    } else if (kite.kind === 'boss') {
+      // Ornate royal indigo diamond inlay & golden filigree
+      ctx.beginPath();
+      ctx.moveTo(0, -s * 0.56);
+      ctx.lineTo(hw * 0.62, 0);
+      ctx.lineTo(0, s * 0.56);
+      ctx.lineTo(-hw * 0.62, 0);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = '#fef08a';
+      ctx.lineWidth = 2.0;
+      ctx.stroke();
+
+      // Inner sunburst emblem
+      ctx.fillStyle = '#fde047';
+      ctx.beginPath();
+      ctx.arc(0, 0, s * 0.20, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (kite.kind === 'cutter') {
+      // Sharp aggressive diagonal warrior split
+      ctx.beginPath();
+      ctx.moveTo(0, topY);
+      ctx.lineTo(hw, 0);
+      ctx.lineTo(0, botY);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = kite.palette.accent;
+      ctx.fillRect(-hw, -s * 0.08, hw * 2, s * 0.16);
+    } else {
+      // Playful diamond center medallion
+      ctx.beginPath();
+      ctx.moveTo(0, -s * 0.42);
+      ctx.lineTo(hw * 0.46, 0);
+      ctx.lineTo(0, s * 0.42);
+      ctx.lineTo(-hw * 0.46, 0);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Subtle sunlit upper bevel gleam
+    ctx.fillStyle = 'rgba(255, 252, 232, 0.16)';
+    ctx.beginPath();
+    ctx.moveTo(0, topY);
+    ctx.lineTo(hw, 0);
+    ctx.lineTo(0, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    // Outer crisp paper edge stroke
+    ctx.beginPath();
+    ctx.moveTo(0, topY);
+    ctx.quadraticCurveTo(hw * 0.72, topY * 0.45, hw, 0);
+    ctx.lineTo(0, botY);
+    ctx.lineTo(-hw, 0);
+    ctx.quadraticCurveTo(-hw * 0.72, topY * 0.45, 0, topY);
+    ctx.closePath();
+    ctx.strokeStyle = kite.kind === 'player' ? kite.palette.trim : kite.palette.outline;
+    ctx.lineWidth = kite.kind === 'boss' ? 2.6 : 1.9;
+    ctx.stroke();
+
+    // Bowed bamboo horizontal spar (kaman) & vertical spine (tadda)
+    ctx.strokeStyle = 'rgba(58, 30, 12, 0.78)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(0, topY + 2);
+    ctx.lineTo(0, botY - 2);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(-hw + 2, 0);
+    ctx.quadraticCurveTo(0, -s * 0.48, hw - 2, 0);
+    ctx.stroke();
+
+    // Tiny golden crown emblem on Boss Kite
+    if (kite.kind === 'boss') {
+      ctx.fillStyle = '#fef08a';
+      ctx.strokeStyle = '#78350f';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(-11, topY - 4);
+      ctx.lineTo(-14, topY - 16);
+      ctx.lineTo(-5, topY - 10);
+      ctx.lineTo(0, topY - 20);
+      ctx.lineTo(5, topY - 10);
+      ctx.lineTo(14, topY - 16);
+      ctx.lineTo(11, topY - 4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Stun dizzy stars halo when bumped by bird flock
+    if (kite.stunTimer > 0) {
+      for (let i = 0; i < 3; i++) {
+        const a = time * 8 + (i * Math.PI * 2) / 3;
+        const sx = Math.cos(a) * s * 0.75;
+        const sy = topY - 6 + Math.sin(a) * 6;
+        ctx.fillStyle = '#fef08a';
+        ctx.beginPath();
+        ctx.arc(sx, sy, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Telegraph pulse ring when an aggressive rival prepares Kheench dive
+    if (kite.telegraphTimer > 0 && kite.kind !== 'player') {
+      const r = s * (1.2 + Math.sin(time * 28) * 0.16);
+      ctx.strokeStyle = kite.kind === 'boss' ? 'rgba(253, 224, 71, 0.85)' : 'rgba(251, 113, 133, 0.85)';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  private drawCutKite(ctx: CanvasRenderingContext2D, kite: Kite): void {
+    // Draw dangling severed manjha stub first
+    if (kite.severedStub.length > 1) {
+      ctx.save();
+      ctx.globalAlpha = kite.alpha * 0.85;
+      ctx.strokeStyle = kite.kind === 'player' ? '#fef08a' : '#fff7ed';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(kite.severedStub[0].x, kite.severedStub[0].y);
+      for (let i = 1; i < kite.severedStub.length; i++) {
+        ctx.lineTo(kite.severedStub[i].x, kite.severedStub[i].y);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+    this.drawKite(ctx, kite, 0);
+  }
+
+  private drawVerletTail(
+    ctx: CanvasRenderingContext2D,
+    nodes: VerletNode[],
+    colorA: string,
+    colorB: string,
+    width: number
+  ): void {
+    if (nodes.length < 2) return;
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    for (let i = 0; i < nodes.length - 1; i++) {
+      const a = nodes[i];
+      const b = nodes[i + 1];
+      const taper = 1 - i / nodes.length;
+      ctx.strokeStyle = i % 2 === 0 ? colorA : colorB;
+      ctx.lineWidth = Math.max(1.2, width * (0.45 + 0.55 * taper));
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+    }
+
+    // Diamond end-streamers (phundna) at tail tip
+    const last = nodes[nodes.length - 1];
+    const prev = nodes[nodes.length - 2];
+    const ang = Math.atan2(last.y - prev.y, last.x - prev.x);
+    ctx.translate(last.x, last.y);
+    ctx.rotate(ang);
+    ctx.fillStyle = colorB;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(6, -3.5);
+    ctx.lineTo(12, 0);
+    ctx.lineTo(6, 3.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  private drawBirdFlock(ctx: CanvasRenderingContext2D, flock: BirdFlock): void {
+    const facing = flock.vx >= 0 ? 1 : -1;
+    ctx.save();
+    for (const bird of flock.birds) {
+      const x = flock.x + bird.offsetX;
+      const y = flock.y + bird.offsetY;
+      const wingY = Math.sin(bird.flapPhase) * bird.size * 0.9;
+      const s = bird.size;
+
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.scale(facing, 1);
+
+      // Subtle sunset back-rim highlight
+      ctx.strokeStyle = 'rgba(255, 224, 178, 0.45)';
+      ctx.lineWidth = 3.2;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-s * 1.1, wingY - 1);
+      ctx.quadraticCurveTo(-s * 0.35, -s * 0.5 + wingY * 0.35, 0, 0);
+      ctx.quadraticCurveTo(s * 0.45, -s * 0.5 + wingY * 0.35, s * 1.05, wingY - 1);
+      ctx.stroke();
+
+      // Crisp silhouette wings
+      ctx.strokeStyle = '#1f1224';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(-s * 1.1, wingY);
+      ctx.quadraticCurveTo(-s * 0.35, -s * 0.48 + wingY * 0.35, 0, 0);
+      ctx.quadraticCurveTo(s * 0.45, -s * 0.48 + wingY * 0.35, s * 1.05, wingY);
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  private drawClashHalo(
+    ctx: CanvasRenderingContext2D,
+    point: Vec2,
+    winning: boolean,
+    intensity: number,
+    time: number
+  ): void {
+    const r = 18 + Math.sin(time * 36) * 4 + intensity * 12;
+    const grad = ctx.createRadialGradient(point.x, point.y, 1, point.x, point.y, r);
+    if (winning) {
+      grad.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
+      grad.addColorStop(0.35, 'rgba(253, 224, 71, 0.72)');
+      grad.addColorStop(1, 'rgba(245, 158, 11, 0)');
+    } else {
+      grad.addColorStop(0, 'rgba(255, 228, 230, 0.92)');
+      grad.addColorStop(0.4, 'rgba(244, 63, 94, 0.7)');
+      grad.addColorStop(1, 'rgba(225, 29, 72, 0)');
+    }
+    ctx.save();
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(point.x, point.y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  private drawReticle(ctx: CanvasRenderingContext2D, pos: Vec2, player: Kite, time: number): void {
+    ctx.save();
+    ctx.translate(pos.x, pos.y);
+    const r = player.isKheench ? 10 + Math.sin(time * 18) * 1.2 : 14;
+    ctx.strokeStyle = player.isKheench
+      ? (player.tension > 78 ? 'rgba(251, 113, 133, 0.85)' : 'rgba(253, 224, 71, 0.85)')
+      : 'rgba(255, 248, 225, 0.36)';
+    ctx.lineWidth = player.isKheench ? 2.0 : 1.3;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.fillStyle = player.isKheench ? '#fef08a' : 'rgba(255, 248, 225, 0.6)';
+    ctx.beginPath();
+    ctx.arc(0, 0, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  private drawTensionVignette(
+    ctx: CanvasRenderingContext2D,
+    width: number,
+    height: number,
+    tension: number,
+    time: number
+  ): void {
+    const danger = clamp((tension - 72) / 28, 0, 1);
+    const pulse = 0.6 + 0.4 * Math.sin(time * (10 + danger * 16));
+    const alpha = danger * 0.44 * pulse;
+
+    const grad = ctx.createRadialGradient(
+      width * 0.5,
+      height * 0.5,
+      Math.min(width, height) * 0.32,
+      width * 0.5,
+      height * 0.5,
+      Math.max(width, height) * 0.68
+    );
+    grad.addColorStop(0, 'rgba(239, 68, 68, 0)');
+    grad.addColorStop(1, `rgba(220, 38, 38, ${alpha})`);
+
+    ctx.save();
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, width, height);
+    ctx.restore();
+  }
+}

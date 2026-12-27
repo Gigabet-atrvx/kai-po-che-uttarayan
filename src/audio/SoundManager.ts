@@ -1,0 +1,478 @@
+/**
+ * Procedural Web Audio API synthesizer for Kai Po Che! — Uttarayan Physics Duel.
+ * Produces zero-asset sound effects:
+ *  - Continuous ambient rooftop wind whoosh modulated by wind speed
+ *  - Manjha string tension creak & resonant hum while holding Kheench
+ *  - Crackling spark scrape during Pench string clashes
+ *  - Crisp elastic snap on string break
+ *  - Celebratory Indian dhol double-beat & festive bell chime on cuts
+ *  - Wing flutter & soft chirp when stunned by birds
+ *  - Subtle firki click for UI controls
+ */
+
+const MUTE_STORAGE_KEY = 'kaipoche_muted_v1';
+
+export class SoundManager {
+  private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
+  private noiseBuffer: AudioBuffer | null = null;
+
+  // Ambient wind chain
+  private windSource: AudioBufferSourceNode | null = null;
+  private windFilter: BiquadFilterNode | null = null;
+  private windGain: GainNode | null = null;
+
+  // Tension resonator chain
+  private tensionOsc: OscillatorNode | null = null;
+  private tensionGain: GainNode | null = null;
+  private tensionCreakCooldown = 0;
+
+  // Clash crackle cooldown
+  private clashSoundCooldown = 0;
+
+  private muted = false;
+  private unlocked = false;
+
+  constructor() {
+    try {
+      this.muted = localStorage.getItem(MUTE_STORAGE_KEY) === 'true';
+    } catch {
+      this.muted = false;
+    }
+  }
+
+  public isMuted(): boolean {
+    return this.muted;
+  }
+
+  public toggleMute(): boolean {
+    this.muted = !this.muted;
+    try {
+      localStorage.setItem(MUTE_STORAGE_KEY, String(this.muted));
+    } catch {
+      // Ignore storage quota errors in restricted browsing modes.
+    }
+    this.applyMasterGain();
+    if (!this.muted) {
+      this.unlock();
+      this.playClick();
+    }
+    return this.muted;
+  }
+
+  /** Lazily initializes and resumes the AudioContext on the first user gesture. */
+  public unlock(): void {
+    if (this.unlocked && this.ctx) {
+      if (this.ctx.state === 'suspended') {
+        void this.ctx.resume();
+      }
+      return;
+    }
+
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+
+    try {
+      this.ctx = new AudioCtx();
+      this.masterGain = this.ctx.createGain();
+      this.masterGain.gain.value = this.muted ? 0 : 0.78;
+      this.masterGain.connect(this.ctx.destination);
+
+      this.noiseBuffer = this.createPinkNoiseBuffer(this.ctx, 2.5);
+      this.setupAmbientWind();
+      this.setupTensionHum();
+      this.unlocked = true;
+
+      if (this.ctx.state === 'suspended') {
+        void this.ctx.resume();
+      }
+    } catch {
+      this.ctx = null;
+    }
+  }
+
+  private applyMasterGain(): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    this.masterGain.gain.cancelScheduledValues(now);
+    this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 0.78, now, 0.04);
+  }
+
+  private createPinkNoiseBuffer(ctx: AudioContext, durationSec: number): AudioBuffer {
+    const length = Math.floor(ctx.sampleRate * durationSec);
+    const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+
+    // Paul Kellet's refined pink-noise filter approximation for warm wind tones.
+    let b0 = 0;
+    let b1 = 0;
+    let b2 = 0;
+    let b3 = 0;
+    let b4 = 0;
+    let b5 = 0;
+    let b6 = 0;
+    for (let i = 0; i < length; i++) {
+      const white = Math.random() * 2 - 1;
+      b0 = 0.99886 * b0 + white * 0.0555179;
+      b1 = 0.99332 * b1 + white * 0.0750759;
+      b2 = 0.96900 * b2 + white * 0.1538520;
+      b3 = 0.86650 * b3 + white * 0.3104856;
+      b4 = 0.55000 * b4 + white * 0.5329522;
+      b5 = -0.7616 * b5 - white * 0.0168980;
+      data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.055;
+      b6 = white * 0.115926;
+    }
+    return buffer;
+  }
+
+  private setupAmbientWind(): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+
+    this.windSource = this.ctx.createBufferSource();
+    this.windSource.buffer = this.noiseBuffer;
+    this.windSource.loop = true;
+
+    this.windFilter = this.ctx.createBiquadFilter();
+    this.windFilter.type = 'bandpass';
+    this.windFilter.frequency.value = 340;
+    this.windFilter.Q.value = 1.6;
+
+    this.windGain = this.ctx.createGain();
+    this.windGain.gain.value = 0.0;
+
+    this.windSource.connect(this.windFilter);
+    this.windFilter.connect(this.windGain);
+    this.windGain.connect(this.masterGain);
+    this.windSource.start();
+  }
+
+  private setupTensionHum(): void {
+    if (!this.ctx || !this.masterGain) return;
+
+    this.tensionOsc = this.ctx.createOscillator();
+    this.tensionOsc.type = 'triangle';
+    this.tensionOsc.frequency.value = 180;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.value = 720;
+    filter.Q.value = 2.8;
+
+    this.tensionGain = this.ctx.createGain();
+    this.tensionGain.gain.value = 0;
+
+    this.tensionOsc.connect(filter);
+    filter.connect(this.tensionGain);
+    this.tensionGain.connect(this.masterGain);
+    this.tensionOsc.start();
+  }
+
+  /** Updates continuous wind whoosh and manjha tension creak every frame. */
+  public updateAmbient(
+    dt: number,
+    windSpeed: number,
+    isPlaying: boolean,
+    isKheench: boolean,
+    tensionRatio: number
+  ): void {
+    if (!this.ctx || !this.windGain || !this.windFilter || !this.tensionGain || !this.tensionOsc) {
+      return;
+    }
+
+    const now = this.ctx.currentTime;
+    const normWind = Math.min(1, Math.max(0, (windSpeed - 25) / 95));
+    const baseWindGain = isPlaying ? 0.16 + normWind * 0.24 : 0.08 + normWind * 0.11;
+
+    this.windFilter.frequency.setTargetAtTime(240 + normWind * 480, now, 0.18);
+    this.windGain.gain.setTargetAtTime(baseWindGain, now, 0.22);
+
+    // Taut manjha singing wire hum during Kheench.
+    const activeTension = isPlaying && isKheench ? Math.max(0.12, tensionRatio) : 0;
+    const targetFreq = 190 + activeTension * 360 + (tensionRatio > 0.8 ? Math.sin(now * 28) * 18 : 0);
+    const targetHum = activeTension > 0 ? 0.03 + activeTension * 0.075 : 0;
+    this.tensionOsc.frequency.setTargetAtTime(targetFreq, now, 0.05);
+    this.tensionGain.gain.setTargetAtTime(targetHum, now, 0.06);
+
+    // Rhythmic bamboo/manjha creak pulses as tension climbs past 50%.
+    this.tensionCreakCooldown = Math.max(0, this.tensionCreakCooldown - dt);
+    if (isPlaying && isKheench && tensionRatio > 0.45 && this.tensionCreakCooldown <= 0) {
+      this.playTensionCreak(tensionRatio);
+      this.tensionCreakCooldown = 0.26 - tensionRatio * 0.14;
+    }
+
+    this.clashSoundCooldown = Math.max(0, this.clashSoundCooldown - dt);
+  }
+
+  private playTensionCreak(tensionRatio: number): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sawtooth';
+    const base = 320 + tensionRatio * 480;
+    osc.frequency.setValueAtTime(base, now);
+    osc.frequency.exponentialRampToValueAtTime(base * 1.18, now + 0.055);
+
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(base * 2.2, now);
+    bp.Q.value = 6.5;
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.025 + tensionRatio * 0.04, now + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.085);
+
+    osc.connect(bp);
+    bp.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.095);
+  }
+
+  /** Metallic manjha scraping sound when strings intersect in Pench. */
+  public playPenchScrape(winning: boolean): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
+    if (this.clashSoundCooldown > 0) return;
+    this.clashSoundCooldown = 0.055;
+
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+
+    const hp = this.ctx.createBiquadFilter();
+    hp.type = 'bandpass';
+    hp.frequency.setValueAtTime(winning ? 2800 : 1650, now);
+    hp.Q.value = 4.2;
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(winning ? 0.14 : 0.11, now + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+
+    src.connect(hp);
+    hp.connect(g);
+    g.connect(this.masterGain);
+    src.start(now, Math.random() * 1.4, 0.085);
+  }
+
+  /** Celebratory cut: sharp snap + Indian dhol beat + ascending chime! */
+  public playCutCelebration(isBoss: boolean, streak: number): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+
+    // 1. Crisp string snap transient
+    this.playSnapAt(now, 0.24);
+
+    // 2. Warm double-headed Dhol rhythm (Dha-Dhin!)
+    const dholOffsets = isBoss ? [0, 0.13, 0.26, 0.42] : [0.02, 0.16];
+    dholOffsets.forEach((offset, idx) => {
+      const t = now + offset;
+      // Low resonant bayaa bass membrane
+      const bass = this.ctx!.createOscillator();
+      bass.type = 'sine';
+      const pitchStart = idx % 2 === 0 ? 155 : 132;
+      bass.frequency.setValueAtTime(pitchStart, t);
+      bass.frequency.exponentialRampToValueAtTime(58, t + 0.19);
+
+      const bassGain = this.ctx!.createGain();
+      bassGain.gain.setValueAtTime(0.001, t);
+      bassGain.gain.linearRampToValueAtTime(isBoss ? 0.42 : 0.34, t + 0.008);
+      bassGain.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
+
+      bass.connect(bassGain);
+      bassGain.connect(this.masterGain!);
+      bass.start(t);
+      bass.stop(t + 0.26);
+
+      // Crisp high tilli wooden stick slap
+      if (this.noiseBuffer) {
+        const slap = this.ctx!.createBufferSource();
+        slap.buffer = this.noiseBuffer;
+        const bp = this.ctx!.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(idx % 2 === 0 ? 920 : 1280, t);
+        bp.Q.value = 1.9;
+        const sg = this.ctx!.createGain();
+        sg.gain.setValueAtTime(0.001, t);
+        sg.gain.linearRampToValueAtTime(0.24, t + 0.005);
+        sg.gain.exponentialRampToValueAtTime(0.001, t + 0.085);
+        slap.connect(bp);
+        bp.connect(sg);
+        sg.connect(this.masterGain!);
+        slap.start(t, Math.random(), 0.095);
+      }
+    });
+
+    // 3. Bright festive pentatonic chime (rises slightly with Cut Streak)
+    const rootShift = Math.min(7, Math.max(0, streak - 1)) * 0.5;
+    const semitone = (n: number) => 523.25 * Math.pow(2, (n + rootShift) / 12);
+    const notes = isBoss ? [0, 4, 7, 12, 16, 19] : [0, 4, 7, 12];
+    notes.forEach((semi, idx) => {
+      const t = now + 0.05 + idx * 0.065;
+      const osc = this.ctx!.createOscillator();
+      osc.type = idx % 2 === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(semitone(semi), t);
+
+      const g = this.ctx!.createGain();
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(isBoss ? 0.14 : 0.11, t + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + (isBoss ? 0.65 : 0.48));
+
+      osc.connect(g);
+      g.connect(this.masterGain!);
+      osc.start(t);
+      osc.stop(t + 0.72);
+    });
+  }
+
+  /** Dramatic player string snap sound (over-tension or cut loss). */
+  public playStringSnap(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    this.playSnapAt(now, 0.36);
+
+    // Descending resonant twang of recoiling manjha
+    const twang = this.ctx.createOscillator();
+    twang.type = 'sawtooth';
+    twang.frequency.setValueAtTime(640, now);
+    twang.frequency.exponentialRampToValueAtTime(92, now + 0.42);
+
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(1900, now);
+    lp.frequency.exponentialRampToValueAtTime(280, now + 0.42);
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.18, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
+
+    twang.connect(lp);
+    lp.connect(g);
+    g.connect(this.masterGain);
+    twang.start(now);
+    twang.stop(now + 0.48);
+  }
+
+  private playSnapAt(time: number, gainLevel: number): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+
+    const hp = this.ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.setValueAtTime(1600, time);
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(gainLevel, time);
+    g.gain.exponentialRampToValueAtTime(0.001, time + 0.11);
+
+    src.connect(hp);
+    hp.connect(g);
+    g.connect(this.masterGain);
+    src.start(time, Math.random() * 0.5, 0.12);
+  }
+
+  /** Soft swoosh swell when the wind shifts direction. */
+  public playWindShift(): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(220, now);
+    bp.frequency.exponentialRampToValueAtTime(760, now + 0.35);
+    bp.frequency.exponentialRampToValueAtTime(280, now + 0.9);
+    bp.Q.value = 2.0;
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.24, now + 0.25);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.95);
+
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.masterGain);
+    src.start(now, Math.random(), 1.0);
+  }
+
+  /** Wing flutter + soft chirp when a kite bumps a bird flock. */
+  public playBirdStun(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+
+    for (let i = 0; i < 3; i++) {
+      const t = now + i * 0.055;
+      if (this.noiseBuffer) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = this.noiseBuffer;
+        const bp = this.ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(680 + i * 110, t);
+        bp.Q.value = 2.2;
+        const g = this.ctx.createGain();
+        g.gain.setValueAtTime(0.18, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.06);
+        src.connect(bp);
+        bp.connect(g);
+        g.connect(this.masterGain);
+        src.start(t, Math.random(), 0.07);
+      }
+    }
+
+    const chirp = this.ctx.createOscillator();
+    chirp.type = 'sine';
+    chirp.frequency.setValueAtTime(1650, now + 0.03);
+    chirp.frequency.exponentialRampToValueAtTime(980, now + 0.16);
+    const cg = this.ctx.createGain();
+    cg.gain.setValueAtTime(0.001, now + 0.03);
+    cg.gain.linearRampToValueAtTime(0.09, now + 0.05);
+    cg.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    chirp.connect(cg);
+    cg.connect(this.masterGain);
+    chirp.start(now + 0.03);
+    chirp.stop(now + 0.2);
+  }
+
+  /** Crisp woody firki spool tick for menu buttons. */
+  public playClick(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(520, now);
+    osc.frequency.exponentialRampToValueAtTime(210, now + 0.04);
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.11, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.048);
+
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.052);
+  }
+
+  /** Soft fanfare when a new wave starts. */
+  public playWaveChime(isBossWave: boolean): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const notes = isBossWave ? [293.66, 369.99, 440, 587.33] : [392, 493.88, 587.33];
+    notes.forEach((freq, i) => {
+      const t = now + i * 0.09;
+      const osc = this.ctx!.createOscillator();
+      osc.type = isBossWave ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freq, t);
+      const g = this.ctx!.createGain();
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(isBossWave ? 0.12 : 0.08, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.52);
+      osc.connect(g);
+      g.connect(this.masterGain!);
+      osc.start(t);
+      osc.stop(t + 0.56);
+    });
+  }
+}
