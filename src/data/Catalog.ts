@@ -6,7 +6,8 @@
 
 import type { KiteKind } from '../entities/Kite.ts';
 
-export type GameMode = 'campaign' | 'endless' | 'bossrush' | 'duel2p' | 'sandbox';
+export type GameMode = 'campaign' | 'endless' | 'bossrush' | 'daily' | 'duel2p' | 'sandbox';
+export type DJTrackId = 'garba' | 'bansuri' | 'sfx';
 export type RoyalBossKind = 'yuvraj' | 'rani' | 'raja' | 'samrat';
 export type KiteShapeId = 'classic' | 'chandtara' | 'gedi';
 export type ManjhaId = 'saddi' | 'bareilly' | 'neon';
@@ -44,6 +45,12 @@ export const GAME_MODES: readonly GameModeMeta[] = [
     label: 'Royal Boss Rush',
     shortLabel: 'Boss Rush',
     description: 'Face Yuvraj → Rani → Raja → Samrat back-to-back in pure duel intensity.',
+  },
+  {
+    id: 'daily',
+    label: 'Daily Uttarayan Challenge',
+    shortLabel: 'Daily',
+    description: 'Same seeded winds, waves & boss timings worldwide for today. Share your score!',
   },
   {
     id: 'duel2p',
@@ -420,4 +427,160 @@ export function getShapeMeta(id: KiteShapeId): KiteShapeMeta {
 
 export function getManjhaMeta(id: ManjhaId): ManjhaMeta {
   return MANJHA_THREADS.find((m) => m.id === id) ?? MANJHA_THREADS[0];
+}
+
+/* ---------- Agaasi Terrace DJ Tracks ---------- */
+
+export interface DJTrackMeta {
+  id: DJTrackId;
+  label: string;
+  shortLabel: string;
+  desc: string;
+}
+
+export const DJ_TRACKS: readonly DJTrackMeta[] = [
+  { id: 'garba', label: 'Garba Dhol', shortLabel: 'Dhol', desc: 'Energetic festival percussion beat' },
+  { id: 'bansuri', label: 'Sunset Bansuri', shortLabel: 'Bansuri', desc: 'Chill melodic Indian flute synth' },
+  { id: 'sfx', label: 'Minimal SFX Only', shortLabel: 'SFX', desc: 'Pure wind, tension & clash audio' },
+];
+
+const DJ_STORAGE_KEY = 'kaipoche_dj_track_v1';
+const LEGACY_DHOL_KEY = 'kaipoche_dhol_v1';
+
+/** Loads persisted Terrace DJ track, migrating seamlessly from legacy dhol toggle. */
+export function loadDJTrack(): DJTrackId {
+  try {
+    const saved = localStorage.getItem(DJ_STORAGE_KEY);
+    if (saved === 'garba' || saved === 'bansuri' || saved === 'sfx') return saved;
+    const legacy = localStorage.getItem(LEGACY_DHOL_KEY);
+    if (legacy === 'false') return 'sfx';
+  } catch {
+    // Ignore storage limits.
+  }
+  return 'garba';
+}
+
+export function saveDJTrack(track: DJTrackId): void {
+  try {
+    localStorage.setItem(DJ_STORAGE_KEY, track);
+  } catch {
+    // Ignore storage limits.
+  }
+}
+
+/* ---------- Uttarayan Codex (Cultural Glossary) ---------- */
+
+export interface CodexEntry {
+  term: string;
+  tag: string;
+  meaning: string;
+  gameplay: string;
+}
+
+export const CODEX_ENTRIES: readonly CodexEntry[] = [
+  {
+    term: 'Kheench',
+    tag: 'TECHNIQUE · HOLD',
+    meaning: 'Pulling the kite string rapidly back through your hands to snap it taut like a bowstring.',
+    gameplay: 'Hold Click, Space, or the KHEENCH button to surge speed and turn your string into a glowing blade.',
+  },
+  {
+    term: 'Dheel',
+    tag: 'TECHNIQUE · RELEASE',
+    meaning: 'Letting the string run slack with the winter breeze so the kite drifts and relieves line strain.',
+    gameplay: 'Release to cool tension quickly — releasing between 75%–90% triggers a PERFECT DHEEL speed burst.',
+  },
+  {
+    term: 'Pench',
+    tag: 'CLASH · INTERSECTION',
+    meaning: 'The breathless mid-air duel when two rivals cross strings and grind manjha against manjha.',
+    gameplay: 'Higher active Kheench, tension charge, and relative speed slice straight through your opponent’s line.',
+  },
+  {
+    term: 'Thumka',
+    tag: 'TRICK · EVADE',
+    meaning: 'A sharp, rhythmic wrist flick that makes a patang corkscrew upward out of danger.',
+    gameplay: 'Double-tap Space, Right-Click, or tap THUMKA for a quick upward dodge with brief invulnerability.',
+  },
+  {
+    term: 'Firki',
+    tag: 'GEAR · SPOOL',
+    meaning: 'The handcrafted wooden spindle held by a rooftop partner who pays out or winds up line at lightning speed.',
+    gameplay: 'Press Shift / E (or tap FIRKI) for 4s of partner turbo assist, or catch Golden Firkis for 5s unbreakable string.',
+  },
+  {
+    term: 'Manjha',
+    tag: 'GEAR · STRING',
+    meaning: 'Cotton thread coated in rice paste and finely crushed glass dust crafted across Bareilly and Gujarat.',
+    gameplay: 'Swap Cotton Saddi, Bareilly Manjha, or Neon Night Thread in the Patang Bazaar to tune your style.',
+  },
+  {
+    term: 'Tukkal',
+    tag: 'NIGHT · LANTERN',
+    meaning: 'Warm glowing paper sky lanterns sent aloft by the hundreds above Ahmedabad after dusk.',
+    gameplay: 'In Night skies (Levels 8–10 & Night Endless), fly your string through a Tukkal to ignite 2× Agni Manjha!',
+  },
+  {
+    term: 'Agaasi',
+    tag: 'PLACE · ROOFTOP',
+    meaning: 'The flat sun-drenched terrace of Gujarati homes where families gather with snacks, music, and speakers.',
+    gameplay: 'Spectators line every silhouetted terrace — cheering with sparklers on cuts and ducking when Royal Bosses enter.',
+  },
+  {
+    term: 'Kai Po Che!',
+    tag: 'SHOUT · VICTORY',
+    meaning: 'The joyful Gujarati cry echoing across Old Ahmedabad’s pols the instant a rival’s string snaps free.',
+    gameplay: 'Celebrate every cut with 100ms hitstop, confetti storms, dhol flourishes, and Royal Boss victory shouts.',
+  },
+];
+
+/* ---------- Deterministic Daily Uttarayan Challenge ---------- */
+
+/** Returns the player's local calendar date key as YYYY-MM-DD. */
+export function getTodayDateKey(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/** Deterministic Mulberry32 PRNG seeded from an arbitrary string. */
+export function createSeededRandom(seedStr: string): () => number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < seedStr.length; i++) {
+    h ^= seedStr.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  let a = h >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export interface DailyChallengePlan {
+  dateKey: string;
+  bossOrder: RoyalBossKind[];
+  startDayProgress: number;
+  waveBias: 'windy' | 'aggressive' | 'tukkal';
+}
+
+/** Generates a shared daily twist & boss sequence identically for all players on a given date. */
+export function generateDailyPlan(dateKey: string): DailyChallengePlan {
+  const rng = createSeededRandom(`kaipoche-daily-${dateKey}`);
+  const bossOrder: RoyalBossKind[] = ['yuvraj', 'rani', 'raja', 'samrat'];
+  // Fisher-Yates shuffle on first 3 bosses; Samrat stays dramatic finale or mid-surge.
+  for (let i = 2; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = bossOrder[i];
+    bossOrder[i] = bossOrder[j];
+    bossOrder[j] = tmp;
+  }
+  const biases: DailyChallengePlan['waveBias'][] = ['windy', 'aggressive', 'tukkal'];
+  const waveBias = biases[Math.floor(rng() * biases.length)];
+  const startDayProgress = rng() < 0.35 ? 3.7 : rng() < 0.65 ? 2.4 : 0.4;
+  return { dateKey, bossOrder, startDayProgress, waveBias };
 }

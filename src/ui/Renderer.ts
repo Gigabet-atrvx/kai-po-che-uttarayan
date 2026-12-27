@@ -69,6 +69,8 @@ export interface RenderState {
   unbreakableActive: boolean;
   windBoostActive: boolean;
   firkiAssistActive: boolean;
+  agniActive: boolean;
+  thumkaActive: boolean;
   dholFeverActive: boolean;
   playerManjha: ManjhaId;
   colorblindStrings: boolean;
@@ -315,13 +317,9 @@ export class Renderer {
     this.drawClouds(ctx, state, 1);
     this.drawDistantKites(ctx, state, 1);
 
-    // Subtle backdrop wind streaks and rising evening lanterns
-    state.particles.drawBackdropEffects(ctx, state.wind);
-
-    this.drawMidSkyline(ctx, state);
-
-    // Subtle backdrop wind streaks, thermal updrafts & rising evening lanterns
-    state.particles.drawBackdropEffects(ctx, state.wind);
+    // Subtle backdrop wind streaks, thermal updrafts & rising evening lanterns (ringed when ignitable!)
+    const lanternsIgnitable = state.isPlaying && state.dayProgress >= 3.5;
+    state.particles.drawBackdropEffects(ctx, state.wind, lanternsIgnitable);
     for (const th of state.thermals) {
       this.drawThermalUpdraft(ctx, th, state.rooftopY, state.time);
     }
@@ -337,10 +335,10 @@ export class Renderer {
     const isNightish = state.dayProgress > 2.8;
     const isNeonThread = state.playerManjha === 'neon' && isNightish;
     for (const rival of state.rivals) {
-      this.drawString(ctx, rival, state.time, false, false, false, false, state.colorblindStrings);
+      this.drawString(ctx, rival, state.time, false, false, false, false, false, state.colorblindStrings);
     }
     if (state.player2 && state.player2.state === 'active') {
-      this.drawString(ctx, state.player2, state.time, false, false, false, false, state.colorblindStrings);
+      this.drawString(ctx, state.player2, state.time, false, false, false, false, false, state.colorblindStrings);
     }
     if (state.player && state.player.state === 'active') {
       this.drawString(
@@ -351,6 +349,7 @@ export class Renderer {
         state.unbreakableActive,
         state.windBoostActive || state.firkiAssistActive,
         isNeonThread,
+        state.agniActive,
         state.colorblindStrings
       );
     }
@@ -390,7 +389,9 @@ export class Renderer {
         state.player,
         state.time,
         state.unbreakableActive,
-        state.windBoostActive || state.firkiAssistActive
+        state.windBoostActive || state.firkiAssistActive,
+        state.agniActive,
+        state.thumkaActive
       );
     }
 
@@ -1239,6 +1240,7 @@ export class Renderer {
     unbreakableActive: boolean,
     windBoostActive: boolean,
     neonNightActive: boolean,
+    agniActive: boolean,
     colorblindMode: boolean
   ): void {
     const pts = kite.stringPoints;
@@ -1262,24 +1264,45 @@ export class Renderer {
 
     const tensionNorm = kite.tension / 100;
 
-    if (colorblindMode && (isPlayer || kite.kind === 'player2' || !isPlayer)) {
+    if (colorblindMode) {
       const strokeMain = isPlayer ? '#00f5ff' : '#ffe600';
-      const glow = isPlayer ? 'rgba(0, 245, 255, 0.52)' : 'rgba(255, 230, 0, 0.45)';
+      const glow = isPlayer ? 'rgba(0, 245, 255, 0.56)' : 'rgba(255, 230, 0, 0.45)';
       buildPath();
       ctx.strokeStyle = tensionNorm > 0.8 && isPlayer ? '#ff2e4c' : glow;
-      ctx.lineWidth = kite.isKheench || unbreakableActive ? 7.5 : 4.2;
+      ctx.lineWidth = agniActive && isPlayer ? 10.5 : kite.isKheench || unbreakableActive ? 7.5 : 4.2;
       ctx.stroke();
 
       buildPath();
-      ctx.strokeStyle = tensionNorm > 0.8 && isPlayer ? '#ffffff' : strokeMain;
-      ctx.lineWidth = 2.4;
+      ctx.strokeStyle = (tensionNorm > 0.8 || agniActive) && isPlayer ? '#ffffff' : strokeMain;
+      ctx.lineWidth = agniActive && isPlayer ? 3.2 : 2.4;
       ctx.stroke();
       ctx.restore();
       return;
     }
 
     if (isPlayer) {
-      if (unbreakableActive) {
+      if (agniActive) {
+        const flicker = 0.78 + 0.22 * Math.sin(time * 34);
+        buildPath();
+        ctx.strokeStyle = `rgba(239, 68, 68, ${0.65 * flicker})`;
+        ctx.lineWidth = 13.5;
+        ctx.stroke();
+
+        buildPath();
+        ctx.strokeStyle = `rgba(249, 115, 22, ${0.9 * flicker})`;
+        ctx.lineWidth = 7.6;
+        ctx.stroke();
+
+        buildPath();
+        ctx.strokeStyle = '#fef08a';
+        ctx.lineWidth = 3.2;
+        ctx.stroke();
+
+        buildPath();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+      } else if (unbreakableActive) {
         const pulse = 0.8 + 0.2 * Math.sin(time * 22);
         buildPath();
         ctx.strokeStyle = `rgba(253, 224, 71, ${0.85 * pulse})`;
@@ -1406,7 +1429,9 @@ export class Renderer {
     kite: Kite,
     time: number,
     unbreakableActive = false,
-    windBoostActive = false
+    windBoostActive = false,
+    agniActive = false,
+    thumkaActive = false
   ): void {
     ctx.save();
     ctx.globalAlpha = kite.alpha * (kite.spawnProtection > 1.2 ? 0.72 : 1);
@@ -1495,9 +1520,29 @@ export class Renderer {
       ctx.fill();
     }
 
-    // Player subtle halo + active Golden Firki / Wind Gust power-up auras
+    // Player subtle halo + active Golden Firki / Wind Gust / Agni Manjha / Thumka auras
     if (kite.kind === 'player') {
-      if (unbreakableActive) {
+      if (thumkaActive) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(224, 242, 254, 0.92)';
+        ctx.lineWidth = 2.8;
+        ctx.setLineDash([7, 5]);
+        ctx.beginPath();
+        ctx.arc(0, 0, s * 1.48, time * 16, time * 16 + Math.PI * 1.7);
+        ctx.stroke();
+        ctx.restore();
+      }
+      if (agniActive) {
+        const agniR = s * (1.88 + Math.sin(time * 24) * 0.1);
+        const aura = ctx.createRadialGradient(0, 0, s * 0.25, 0, 0, agniR);
+        aura.addColorStop(0, 'rgba(255, 251, 235, 0.65)');
+        aura.addColorStop(0.45, 'rgba(249, 115, 22, 0.36)');
+        aura.addColorStop(1, 'rgba(239, 68, 68, 0)');
+        ctx.fillStyle = aura;
+        ctx.beginPath();
+        ctx.arc(0, 0, agniR, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (unbreakableActive) {
         const shieldR = s * (1.7 + Math.sin(time * 16) * 0.08);
         const aura = ctx.createRadialGradient(0, 0, s * 0.3, 0, 0, shieldR);
         aura.addColorStop(0, 'rgba(254, 249, 195, 0.62)');

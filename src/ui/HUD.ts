@@ -1,15 +1,19 @@
 /**
- * Minimalist responsive DOM HUD, sleek Top Game Mode Menu Bar, Patang Bazaar loadout modal,
- * Accessibility/Telemetry Settings modal, First-Run Tutorial card, Achievement toasts,
- * Rank Grades, Postcard Export trigger, and Pause/GameOver/Victory overlays.
+ * Minimalist responsive DOM HUD, sleek Top Game Mode Menu Bar (with Terrace DJ pill),
+ * Patang Bazaar loadout modal, interactive Uttarayan Codex glossary, Settings modal,
+ * First-Run Tutorial card, Portrait Rotate Guard, Multi-Touch Action Cluster,
+ * Achievement/Clipboard toasts, Rank Grades, Postcard Export & GameOver/Victory overlays.
  */
 
 import {
   ACHIEVEMENTS,
+  CODEX_ENTRIES,
+  DJ_TRACKS,
   GAME_MODES,
   KITE_SHAPES,
   MANJHA_THREADS,
   type AchievementId,
+  type DJTrackId,
   type GameMode,
   type KiteShapeId,
   type LoadoutConfig,
@@ -43,11 +47,13 @@ export interface HUDCallbacks {
   onContinueEndless: () => void;
   onMainMenu: () => void;
   onMuteToggle: () => void;
-  onDholToggle: () => void;
+  onDJCycle: () => void;
   onFirkiAssist: () => void;
+  onThumka: () => void;
   onLoadoutChange: (loadout: LoadoutConfig) => void;
   onSettingsChange: (settings: SettingsConfig) => void;
   onExportPostcard: (isVictory: boolean) => void;
+  onCopyDailyScore: () => void;
   onTouchKheenchChange: (active: boolean) => void;
 }
 
@@ -63,15 +69,20 @@ export interface HUDUpdateData {
   isStunned: boolean;
   unbreakableRatio: number;
   windBoostRatio: number;
+  agniRatio: number;
   firkiAssistCooldown: number;
+  firkiMaxCooldown: number;
   firkiAssistActive: boolean;
+  thumkaCooldown: number;
+  thumkaMaxCooldown: number;
+  thumkaActive: boolean;
   miniEventLabel: string | null;
   p1Wins: number;
   p2Wins: number;
   p2Tension: number;
   wind: WindState;
   muted: boolean;
-  dholEnabled: boolean;
+  djTrack: DJTrackId;
 }
 
 export interface GameOverData {
@@ -85,6 +96,8 @@ export interface GameOverData {
   reason: 'tension' | 'cut' | 'duel2p';
   winnerText?: string;
   modeLabel: string;
+  isDaily?: boolean;
+  dailyDateKey?: string;
 }
 
 export interface VictoryData {
@@ -98,6 +111,8 @@ export interface VictoryData {
   modeLabel: string;
 }
 
+const TOUCH_RING_CIRCUMFERENCE = 2 * Math.PI * 24;
+
 export class HUD {
   private readonly callbacks: HUDCallbacks;
 
@@ -106,9 +121,11 @@ export class HUD {
   private controlsOverlay!: HTMLElement;
   private bazaarOverlay!: HTMLElement;
   private settingsOverlay!: HTMLElement;
+  private codexOverlay!: HTMLElement;
   private pauseOverlay!: HTMLElement;
   private gameoverOverlay!: HTMLElement;
   private victoryOverlay!: HTMLElement;
+  private rotateOverlay!: HTMLElement;
   private toastRoot!: HTMLElement;
 
   // Dynamic HUD refs
@@ -119,6 +136,8 @@ export class HUD {
   private streakBox!: HTMLElement;
   private streakVal!: HTMLElement;
   private streakFill!: HTMLElement;
+  private agniPillEl!: HTMLElement;
+  private agniFillEl!: HTMLElement;
   private firkiPillEl!: HTMLElement;
   private firkiFillEl!: HTMLElement;
   private gustPillEl!: HTMLElement;
@@ -140,26 +159,37 @@ export class HUD {
   private p2TensionBarEl!: HTMLElement;
   private p2TensionPctEl!: HTMLElement;
   private muteBtnHud!: HTMLButtonElement;
-  private dholBtnHud!: HTMLButtonElement;
+  private djBtnHud!: HTMLButtonElement;
+  private djBtnMenu!: HTMLButtonElement;
+  private djBtnPause!: HTMLButtonElement;
   private muteBtnPause!: HTMLButtonElement;
-  private dholBtnPause!: HTMLButtonElement;
   private announcementEl!: HTMLElement;
+
+  // Touch Action Cluster refs
   private touchKheenchBtn!: HTMLButtonElement;
+  private touchFirkiBtn!: HTMLButtonElement;
+  private touchFirkiRing!: SVGCircleElement;
+  private touchThumkaBtn!: HTMLButtonElement;
+  private touchThumkaRing!: SVGCircleElement;
+  private kheenchPointerId: number | null = null;
 
   private menuHighScoreEl!: HTMLElement;
   private menuModeDescEl!: HTMLElement;
   private menuLoreEl!: HTMLElement;
   private goLoreEl!: HTMLElement;
+  private goCopyDailyBtn!: HTMLButtonElement;
   private achCountEl!: HTMLElement;
 
   private activeScreen: GameScreen = 'MENU';
   private activeMode: GameMode = 'campaign';
+  private isTouch = false;
   private controlsOpen = false;
   private bazaarOpen = false;
   private settingsOpen = false;
+  private codexOpen = false;
   private announcementTimer = 0;
   private lastMuted: boolean | null = null;
-  private lastDholEnabled: boolean | null = null;
+  private lastDJTrack: DJTrackId | null = null;
   private factIndex = Math.floor(Math.random() * UTTARAYAN_FACTS.length);
 
   private currentLoadout: LoadoutConfig;
@@ -197,9 +227,11 @@ export class HUD {
     this.controlsOverlay = this.requireEl('controls-overlay');
     this.bazaarOverlay = this.requireEl('bazaar-overlay');
     this.settingsOverlay = this.requireEl('settings-overlay');
+    this.codexOverlay = this.requireEl('codex-overlay');
     this.pauseOverlay = this.requireEl('pause-overlay');
     this.gameoverOverlay = this.requireEl('gameover-overlay');
     this.victoryOverlay = this.requireEl('victory-overlay');
+    this.rotateOverlay = this.requireEl('rotate-overlay');
     this.toastRoot = this.requireEl('toast-root');
 
     this.mountHUD();
@@ -207,9 +239,11 @@ export class HUD {
     this.mountControls();
     this.mountBazaar();
     this.mountSettings();
+    this.mountCodex();
     this.mountPause();
     this.mountGameOver();
     this.mountVictory();
+    this.mountRotateOverlay();
     this.bindDynamicRefs();
     this.bindEvents();
 
@@ -239,6 +273,10 @@ export class HUD {
             <div class="hud-streak-track"><div class="hud-streak-fill" id="hud-streak-fill"></div></div>
           </div>
           <div class="powerup-strip" aria-live="polite">
+            <div class="powerup-pill pu-agni" id="hud-pu-agni" data-active="false">
+              <span>AGNI 2×</span>
+              <div class="pu-track"><div class="pu-fill" id="hud-pu-agni-fill"></div></div>
+            </div>
             <div class="powerup-pill pu-firki" id="hud-pu-firki" data-active="false">
               <span>GOLDEN FIRKI</span>
               <div class="pu-track"><div class="pu-fill" id="hud-pu-firki-fill"></div></div>
@@ -271,11 +309,12 @@ export class HUD {
         </div>
 
         <div class="hud-actions">
+          <button class="dj-pill" id="hud-dj-btn" type="button" title="Terrace DJ Switcher (B)" aria-label="Switch Terrace DJ track">
+            ${this.musicIconSvg()}
+            <span class="dj-label">Dhol</span>
+          </button>
           <button class="icon-btn assist-btn" id="hud-assist-btn" title="Firki Holder Assist (Shift / E)" aria-label="Activate Firki Holder Assist">
             <span id="hud-assist-text">⚡</span>
-          </button>
-          <button class="icon-btn dhol-btn" id="hud-dhol-btn" title="Toggle Dhol Rhythm (B)" aria-label="Toggle Dhol rhythm">
-            ${this.dholIconSvg(true)}
           </button>
           <button class="icon-btn" id="hud-settings-btn" title="Settings & Accessibility" aria-label="Settings">
             ${this.gearIconSvg()}
@@ -304,7 +343,7 @@ export class HUD {
             <div class="tension-fill" id="hud-tension-bar"></div>
             <div class="tension-danger-mark" style="left: 80%"></div>
           </div>
-          <div class="tension-hint" id="hud-tension-hint">Hold Click / Space: <strong>Kheench</strong> · Release 75–90%: <strong>Perfect Dheel</strong> · <code>Shift</code> Assist</div>
+          <div class="tension-hint" id="hud-tension-hint">Hold Click / Space: <strong>Kheench</strong> · Double-Tap Space / Right-Click: <strong>Thumka</strong> · <code>Shift</code> Assist</div>
         </div>
 
         <div class="tension-wrap tension-p2" id="hud-p2-tension-wrap" hidden>
@@ -319,10 +358,28 @@ export class HUD {
         </div>
       </div>
 
-      <button class="touch-kheench-btn" id="touch-kheench-btn" type="button" aria-label="Hold to pull Kheench">
-        <span>KHEENCH</span>
-        <small>HOLD</small>
-      </button>
+      <div class="touch-cluster" aria-label="Touch action controls">
+        <div class="touch-sub-actions">
+          <button class="touch-action-btn touch-thumka" id="touch-thumka-btn" type="button" aria-label="Thumka dodge flick">
+            <svg class="cooldown-ring" viewBox="0 0 56 56" aria-hidden="true">
+              <circle cx="28" cy="28" r="24" class="ring-bg"></circle>
+              <circle cx="28" cy="28" r="24" class="ring-fg" id="touch-thumka-ring"></circle>
+            </svg>
+            <span class="ta-label">THUMKA</span>
+          </button>
+          <button class="touch-action-btn touch-firki" id="touch-firki-btn" type="button" aria-label="Firki holder assist">
+            <svg class="cooldown-ring" viewBox="0 0 56 56" aria-hidden="true">
+              <circle cx="28" cy="28" r="24" class="ring-bg"></circle>
+              <circle cx="28" cy="28" r="24" class="ring-fg" id="touch-firki-ring"></circle>
+            </svg>
+            <span class="ta-label">FIRKI</span>
+          </button>
+        </div>
+        <button class="touch-kheench-btn" id="touch-kheench-btn" type="button" data-danger="false" aria-label="Hold to pull Kheench">
+          <span>KHEENCH</span>
+          <small>HOLD</small>
+        </button>
+      </div>
     `;
   }
 
@@ -337,6 +394,10 @@ export class HUD {
     this.menuOverlay.innerHTML = `
       <nav class="top-mode-bar" aria-label="Game Modes">
         <div class="top-mode-tabs">${modeButtons}</div>
+        <button class="dj-pill menu-dj-pill" id="menu-dj-btn" type="button" title="Terrace DJ Switcher (B)" aria-label="Switch Terrace DJ track">
+          ${this.musicIconSvg()}
+          <span class="dj-label">Dhol</span>
+        </button>
         <button type="button" class="icon-btn top-settings-btn" id="btn-menu-settings" title="Settings & Accessibility" aria-label="Open Settings">
           ${this.gearIconSvg()}
         </button>
@@ -381,6 +442,7 @@ export class HUD {
         <div class="menu-actions">
           <button class="btn-primary" id="btn-play">Fly Now</button>
           <button class="btn-secondary" id="btn-open-bazaar">Patang Bazaar</button>
+          <button class="btn-secondary" id="btn-open-codex">Festival Guide</button>
           <button class="btn-secondary" id="btn-open-controls">Controls</button>
         </div>
 
@@ -411,7 +473,7 @@ export class HUD {
               <text x="12" y="17" fill="#fde68a" font-size="10" font-weight="800" letter-spacing="0.4">TAUT STRING = CUT!</text>
             </svg>
             <h3>Kheench (Hold to Cut)</h3>
-            <p>Hold <strong>Left Click</strong>, <strong>Space</strong>, or touch button. Your string glows gold and slices rivals — watch Tension or it snaps at 100%!</p>
+            <p>Hold <strong>Left Click</strong>, <strong>Space</strong>, or touch button. Your string glows gold and slices rivals — snaps at 100%!</p>
           </div>
 
           <div class="ctrl-panel ctrl-dheel">
@@ -423,15 +485,17 @@ export class HUD {
               <text x="12" y="17" fill="#bae6fd" font-size="10" font-weight="800" letter-spacing="0.4">SLACK = COOL &amp; GLIDE</text>
             </svg>
             <h3>Dheel (Release to Cool)</h3>
-            <p>Release <strong>Click / Space</strong> to glide safely. Releasing at <strong>75%–90%</strong> Tension triggers a <strong>PERFECT DHEEL!</strong> (instant 0% + speed burst).</p>
+            <p>Release to glide safely. Releasing at <strong>75%–90%</strong> Tension triggers a <strong>PERFECT DHEEL!</strong> (0% + speed burst).</p>
           </div>
         </div>
 
         <div class="controls-row-list">
-          <div class="ctrl-chip"><strong>Steer</strong> Mouse / Trackpad / Touch Drag / WASD</div>
+          <div class="ctrl-chip"><strong>Steer</strong> Mouse / Left-Thumb Drag / WASD</div>
+          <div class="ctrl-chip"><strong>Thumka Flick</strong> Double-Tap <code>Space</code> / Right-Click / Button</div>
+          <div class="ctrl-chip"><strong>Agni Manjha</strong> Fly through Night Tukkals (2× damage)</div>
           <div class="ctrl-chip"><strong>Firki Assist</strong> <code>Shift</code> or <code>E</code> (20s CD)</div>
           <div class="ctrl-chip"><strong>2P Duel</strong> P1 <code>WASD</code>+<code>Space</code> · P2 <code>Arrows</code>+<code>Enter</code></div>
-          <div class="ctrl-chip"><strong>Shortcuts</strong> <code>P</code>/<code>Esc</code> Pause · <code>B</code> Dhol · <code>M</code> Mute</div>
+          <div class="ctrl-chip"><strong>Keys</strong> <code>P</code>/<code>Esc</code> Pause · <code>B</code> DJ Track · <code>M</code> Mute</div>
         </div>
 
         <div class="modal-footer">
@@ -530,6 +594,40 @@ export class HUD {
     `;
   }
 
+  private mountCodex(): void {
+    const items = CODEX_ENTRIES.map(
+      (c) => `
+        <article class="codex-item">
+          <div class="codex-item-top">
+            <strong>${c.term}</strong>
+            <span class="codex-tag">${c.tag}</span>
+          </div>
+          <p class="codex-meaning">${c.meaning}</p>
+          <p class="codex-gameplay"><span>In Game:</span> ${c.gameplay}</p>
+        </article>`
+    ).join('');
+
+    this.codexOverlay.innerHTML = `
+      <div class="modal-card codex-card">
+        <div class="modal-header">
+          <div>
+            <div class="modal-eyebrow">UTTARAYAN CODEX</div>
+            <h2>Festival Guide</h2>
+          </div>
+          <button class="icon-btn" id="btn-close-codex" aria-label="Close Festival Guide">✕</button>
+        </div>
+
+        <div class="codex-scroll">
+          ${items}
+        </div>
+
+        <div class="modal-footer">
+          <button class="btn-primary" id="btn-codex-done">Back to Rooftop</button>
+        </div>
+      </div>
+    `;
+  }
+
   private mountPause(): void {
     this.pauseOverlay.innerHTML = `
       <div class="modal-card compact-card">
@@ -539,7 +637,7 @@ export class HUD {
           <button class="btn-primary" id="btn-resume">Resume</button>
           <button class="btn-secondary" id="btn-pause-controls">Controls Card</button>
           <button class="btn-secondary" id="btn-pause-settings">Settings</button>
-          <button class="btn-secondary" id="btn-pause-dhol">Dhol Beat: On</button>
+          <button class="btn-secondary" id="btn-pause-dj">Terrace DJ: Garba Dhol</button>
           <button class="btn-secondary" id="btn-pause-mute">Audio: On</button>
           <button class="btn-secondary" id="btn-pause-restart">Restart</button>
           <button class="btn-ghost" id="btn-pause-menu">Main Menu</button>
@@ -574,6 +672,7 @@ export class HUD {
 
         <div class="go-actions">
           <button class="btn-primary" id="btn-fly-again">Fly Again</button>
+          <button class="btn-secondary" id="btn-go-copy-daily" hidden>Copy Challenge Score</button>
           <button class="btn-secondary" id="btn-go-postcard">Save Victory Card</button>
           <button class="btn-ghost" id="btn-go-menu">Menu</button>
         </div>
@@ -613,6 +712,24 @@ export class HUD {
     `;
   }
 
+  private mountRotateOverlay(): void {
+    this.rotateOverlay.innerHTML = `
+      <div class="rotate-card">
+        <div class="rotate-icon" aria-hidden="true">
+          <svg viewBox="0 0 64 64" width="60" height="60" fill="none" stroke="#fef08a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="20" y="10" width="24" height="44" rx="5" fill="rgba(251,191,36,0.12)"></rect>
+            <circle cx="32" cy="48" r="1.8" fill="#fef08a" stroke="none"></circle>
+            <path d="M12 22a22 22 0 0 1 6-10" stroke="#fb923c"></path>
+            <path d="M18 12l-5 1 4 4" stroke="#fb923c"></path>
+          </svg>
+        </div>
+        <div class="modal-eyebrow">BEST IN LANDSCAPE</div>
+        <h2>Please Rotate Your Device to Landscape</h2>
+        <p>Turn your phone or tablet sideways for wide Ahmedabad skies and dual-thumb controls.</p>
+      </div>
+    `;
+  }
+
   private bindDynamicRefs(): void {
     this.scoreCardEl = this.requireEl('hud-score-card');
     this.scoreEl = this.requireEl('hud-score');
@@ -621,6 +738,8 @@ export class HUD {
     this.streakBox = this.requireEl('hud-streak');
     this.streakVal = this.requireEl('hud-streak-val');
     this.streakFill = this.requireEl('hud-streak-fill');
+    this.agniPillEl = this.requireEl('hud-pu-agni');
+    this.agniFillEl = this.requireEl('hud-pu-agni-fill');
     this.firkiPillEl = this.requireEl('hud-pu-firki');
     this.firkiFillEl = this.requireEl('hud-pu-firki-fill');
     this.gustPillEl = this.requireEl('hud-pu-gust');
@@ -642,17 +761,28 @@ export class HUD {
     this.p2TensionBarEl = this.requireEl('hud-p2-tension-bar');
     this.p2TensionPctEl = this.requireEl('hud-p2-tension-pct');
     this.muteBtnHud = this.requireEl('hud-mute-btn') as HTMLButtonElement;
-    this.dholBtnHud = this.requireEl('hud-dhol-btn') as HTMLButtonElement;
+    this.djBtnHud = this.requireEl('hud-dj-btn') as HTMLButtonElement;
+    this.djBtnMenu = this.requireEl('menu-dj-btn') as HTMLButtonElement;
+    this.djBtnPause = this.requireEl('btn-pause-dj') as HTMLButtonElement;
     this.muteBtnPause = this.requireEl('btn-pause-mute') as HTMLButtonElement;
-    this.dholBtnPause = this.requireEl('btn-pause-dhol') as HTMLButtonElement;
     this.announcementEl = this.requireEl('hud-announcement');
+
     this.touchKheenchBtn = this.requireEl('touch-kheench-btn') as HTMLButtonElement;
+    this.touchFirkiBtn = this.requireEl('touch-firki-btn') as HTMLButtonElement;
+    this.touchFirkiRing = document.getElementById('touch-firki-ring') as unknown as SVGCircleElement;
+    this.touchThumkaBtn = this.requireEl('touch-thumka-btn') as HTMLButtonElement;
+    this.touchThumkaRing = document.getElementById('touch-thumka-ring') as unknown as SVGCircleElement;
 
     this.menuHighScoreEl = this.requireEl('menu-highscore');
     this.menuModeDescEl = this.requireEl('menu-mode-desc');
     this.menuLoreEl = this.requireEl('menu-lore');
     this.goLoreEl = this.requireEl('go-lore');
+    this.goCopyDailyBtn = this.requireEl('btn-go-copy-daily') as HTMLButtonElement;
     this.achCountEl = this.requireEl('menu-ach-count');
+
+    const dash = TOUCH_RING_CIRCUMFERENCE.toFixed(1);
+    this.touchFirkiRing.style.strokeDasharray = dash;
+    this.touchThumkaRing.style.strokeDasharray = dash;
   }
 
   private bindEvents(): void {
@@ -668,8 +798,10 @@ export class HUD {
     // Menu buttons
     this.requireEl('btn-play').addEventListener('click', () => this.callbacks.onPlay());
     this.requireEl('btn-open-bazaar').addEventListener('click', () => this.setModal('bazaar', true));
+    this.requireEl('btn-open-codex').addEventListener('click', () => this.setModal('codex', true));
     this.requireEl('btn-open-controls').addEventListener('click', () => this.setModal('controls', true));
     this.requireEl('btn-menu-settings').addEventListener('click', () => this.setModal('settings', true));
+    this.djBtnMenu.addEventListener('click', () => this.callbacks.onDJCycle());
 
     // Controls modal
     this.requireEl('btn-close-controls').addEventListener('click', () => this.setModal('controls', false));
@@ -679,6 +811,10 @@ export class HUD {
         this.callbacks.onTutorialConfirm();
       }
     });
+
+    // Codex modal
+    this.requireEl('btn-close-codex').addEventListener('click', () => this.setModal('codex', false));
+    this.requireEl('btn-codex-done').addEventListener('click', () => this.setModal('codex', false));
 
     // Bazaar modal & loadout selection
     this.requireEl('btn-close-bazaar').addEventListener('click', () => this.setModal('bazaar', false));
@@ -725,9 +861,9 @@ export class HUD {
       e.stopPropagation();
       this.callbacks.onFirkiAssist();
     });
-    this.dholBtnHud.addEventListener('click', (e) => {
+    this.djBtnHud.addEventListener('click', (e) => {
       e.stopPropagation();
-      this.callbacks.onDholToggle();
+      this.callbacks.onDJCycle();
     });
     this.requireEl('hud-settings-btn').addEventListener('click', (e) => {
       e.stopPropagation();
@@ -746,13 +882,14 @@ export class HUD {
     this.requireEl('btn-resume').addEventListener('click', () => this.callbacks.onResume());
     this.requireEl('btn-pause-controls').addEventListener('click', () => this.setModal('controls', true));
     this.requireEl('btn-pause-settings').addEventListener('click', () => this.setModal('settings', true));
-    this.dholBtnPause.addEventListener('click', () => this.callbacks.onDholToggle());
+    this.djBtnPause.addEventListener('click', () => this.callbacks.onDJCycle());
     this.muteBtnPause.addEventListener('click', () => this.callbacks.onMuteToggle());
     this.requireEl('btn-pause-restart').addEventListener('click', () => this.callbacks.onRestart());
     this.requireEl('btn-pause-menu').addEventListener('click', () => this.callbacks.onMainMenu());
 
     // Game Over & Victory buttons
     this.requireEl('btn-fly-again').addEventListener('click', () => this.callbacks.onRestart());
+    this.goCopyDailyBtn.addEventListener('click', () => this.callbacks.onCopyDailyScore());
     this.requireEl('btn-go-postcard').addEventListener('click', () => this.callbacks.onExportPostcard(false));
     this.requireEl('btn-go-menu').addEventListener('click', () => this.callbacks.onMainMenu());
     this.requireEl('btn-continue-endless').addEventListener('click', () => this.callbacks.onContinueEndless());
@@ -760,23 +897,39 @@ export class HUD {
     this.requireEl('btn-replay-campaign').addEventListener('click', () => this.callbacks.onRestart());
     this.requireEl('btn-vic-menu').addEventListener('click', () => this.callbacks.onMainMenu());
 
-    // Mobile dedicated Kheench button
-    const stopAndPull = (e: Event) => {
+    // Multi-touch safe Right-Hand Action Cluster (independent pointerId tracking!)
+    this.touchKheenchBtn.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      this.touchKheenchBtn.classList.add('is-held');
-      this.callbacks.onTouchKheenchChange(true);
-    };
-    const stopAndRelease = (e: Event) => {
+      if (this.kheenchPointerId === null) {
+        this.kheenchPointerId = e.pointerId;
+        this.touchKheenchBtn.setPointerCapture?.(e.pointerId);
+        this.touchKheenchBtn.classList.add('is-held');
+        this.callbacks.onTouchKheenchChange(true);
+      }
+    });
+    const releaseKheench = (e: PointerEvent) => {
+      if (this.kheenchPointerId !== null && e.pointerId !== this.kheenchPointerId) return;
       e.preventDefault();
       e.stopPropagation();
+      this.kheenchPointerId = null;
       this.touchKheenchBtn.classList.remove('is-held');
       this.callbacks.onTouchKheenchChange(false);
     };
-    this.touchKheenchBtn.addEventListener('pointerdown', stopAndPull);
-    this.touchKheenchBtn.addEventListener('pointerup', stopAndRelease);
-    this.touchKheenchBtn.addEventListener('pointercancel', stopAndRelease);
-    this.touchKheenchBtn.addEventListener('pointerleave', stopAndRelease);
+    this.touchKheenchBtn.addEventListener('pointerup', releaseKheench);
+    this.touchKheenchBtn.addEventListener('pointercancel', releaseKheench);
+
+    this.touchFirkiBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.callbacks.onFirkiAssist();
+    });
+
+    this.touchThumkaBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.callbacks.onThumka();
+    });
   }
 
   private syncBazaarSelection(): void {
@@ -795,61 +948,70 @@ export class HUD {
     });
   }
 
-  public showAchievementToast(id: AchievementId): void {
-    this.unlockedAchievements.add(id);
-    this.updateAchievementBadge();
-    const meta = ACHIEVEMENTS.find((a) => a.id === id);
-    if (!meta) return;
-
+  public showToast(title: string, desc: string, badge = '✨'): void {
     const toast = document.createElement('div');
     toast.className = 'ach-toast';
-    toast.innerHTML = `<span class="ach-toast-badge">🏆</span><div><strong>${meta.title}</strong><small>${meta.desc}</small></div>`;
+    toast.innerHTML = `<span class="ach-toast-badge">${badge}</span><div><strong>${title}</strong><small>${desc}</small></div>`;
     this.toastRoot.appendChild(toast);
     window.setTimeout(() => toast.classList.add('is-visible'), 20);
     window.setTimeout(() => {
       toast.classList.remove('is-visible');
       window.setTimeout(() => toast.remove(), 300);
-    }, 3400);
+    }, 3000);
   }
 
-  private setModal(which: 'controls' | 'bazaar' | 'settings', open: boolean): void {
+  public showAchievementToast(id: AchievementId): void {
+    this.unlockedAchievements.add(id);
+    this.updateAchievementBadge();
+    const meta = ACHIEVEMENTS.find((a) => a.id === id);
+    if (!meta) return;
+    this.showToast(meta.title, meta.desc, '🏆');
+  }
+
+  private setModal(which: 'controls' | 'bazaar' | 'settings' | 'codex', open: boolean): void {
     this.controlsOpen = which === 'controls' ? open : false;
     this.bazaarOpen = which === 'bazaar' ? open : false;
     this.settingsOpen = which === 'settings' ? open : false;
+    this.codexOpen = which === 'codex' ? open : false;
 
     this.controlsOverlay.classList.toggle('is-visible', this.controlsOpen);
     this.bazaarOverlay.classList.toggle('is-visible', this.bazaarOpen);
     this.settingsOverlay.classList.toggle('is-visible', this.settingsOpen);
+    this.codexOverlay.classList.toggle('is-visible', this.codexOpen);
 
-    const anyModal = this.controlsOpen || this.bazaarOpen || this.settingsOpen;
+    const anyModal = this.controlsOpen || this.bazaarOpen || this.settingsOpen || this.codexOpen;
     this.menuOverlay.classList.toggle('is-obscured', anyModal && this.activeScreen === 'MENU');
     this.pauseOverlay.classList.toggle('is-obscured', anyModal && this.activeScreen === 'PAUSED');
   }
 
   public hasModalOpen(): boolean {
-    return this.controlsOpen || this.bazaarOpen || this.settingsOpen;
+    return this.controlsOpen || this.bazaarOpen || this.settingsOpen || this.codexOpen;
   }
 
   public closeAllModals(): void {
     this.setModal('controls', false);
   }
 
-  public isControlsOpen(): boolean {
-    return this.hasModalOpen();
-  }
-
-  public setControlsOpen(open: boolean): void {
-    this.setModal('controls', open);
-  }
-
   public openTutorial(): void {
     this.setModal('controls', true);
+  }
+
+  public setRotateOverlayVisible(visible: boolean): void {
+    this.rotateOverlay.classList.toggle('is-visible', visible);
+    if (visible) {
+      this.kheenchPointerId = null;
+      this.touchKheenchBtn.classList.remove('is-held');
+    }
   }
 
   public setMode(mode: GameMode): void {
     this.activeMode = mode;
     const meta = GAME_MODES.find((m) => m.id === mode) ?? GAME_MODES[0];
-    this.menuModeDescEl.textContent = meta.description;
+    if (mode === 'duel2p' && this.isTouch) {
+      this.menuModeDescEl.innerHTML = `${meta.description} <span class="touch-desktop-note">Best played on Desktop Keyboard</span>`;
+    } else {
+      this.menuModeDescEl.textContent = meta.description;
+    }
     this.menuOverlay.querySelectorAll<HTMLButtonElement>('.mode-tab').forEach((btn) => {
       btn.classList.toggle('is-selected', btn.dataset.mode === mode);
     });
@@ -867,6 +1029,7 @@ export class HUD {
 
     if (screen === 'MENU') {
       this.menuLoreEl.textContent = this.nextFact();
+      this.kheenchPointerId = null;
       this.touchKheenchBtn.classList.remove('is-held');
     }
     if (screen !== 'PLAYING' && screen !== 'PAUSED') {
@@ -881,10 +1044,10 @@ export class HUD {
       reasonEl.textContent = '2P ROOFTOP DUEL COMPLETE';
       headingEl.textContent = data.winnerText ?? 'Duel Over!';
     } else if (data.reason === 'tension') {
-      reasonEl.textContent = '100% TENSION OVERLOAD';
+      reasonEl.textContent = data.isDaily ? `DAILY CHALLENGE · ${data.dailyDateKey ?? ''}` : '100% TENSION OVERLOAD';
       headingEl.textContent = 'Manjha Snapped!';
     } else {
-      reasonEl.textContent = 'PENCH LOST';
+      reasonEl.textContent = data.isDaily ? `DAILY CHALLENGE · ${data.dailyDateKey ?? ''}` : 'PENCH LOST';
       headingEl.textContent = 'Dori Cut Free!';
     }
 
@@ -892,6 +1055,7 @@ export class HUD {
     rankEl.textContent = `RANK ${data.rankGrade}`;
     rankEl.className = `rank-badge rank-${data.rankGrade.toLowerCase()}`;
 
+    this.goCopyDailyBtn.hidden = !data.isDaily;
     this.requireEl('go-newbest').hidden = !data.isNewBest;
     this.requireEl('go-score').textContent = data.score.toLocaleString();
     this.requireEl('go-cuts').textContent = String(data.kitesCut);
@@ -920,11 +1084,8 @@ export class HUD {
     return `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H3v6h3l5 4V5z"></path><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>`;
   }
 
-  private dholIconSvg(enabled: boolean): string {
-    if (!enabled) {
-      return `<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><ellipse cx="12" cy="12" rx="7" ry="4.5" opacity="0.45"></ellipse><path d="M5 5l14 14"></path></svg>`;
-    }
-    return `<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="7.5" rx="7" ry="2.8"></ellipse><path d="M5 7.5v8.8c0 1.6 3.1 2.9 7 2.9s7-1.3 7-2.9V7.5"></path><path d="M7.5 9.8l4.5 6.8 4.5-6.8"></path></svg>`;
+  private musicIconSvg(): string {
+    return `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg>`;
   }
 
   private gearIconSvg(): string {
@@ -932,18 +1093,25 @@ export class HUD {
   }
 
   public setTouchMode(isTouch: boolean): void {
+    this.isTouch = isTouch;
     const hintEl = document.getElementById('hud-tension-hint');
     if (hintEl && isTouch) {
-      hintEl.innerHTML = 'Drag sky to steer · Hold <strong>KHEENCH</strong> button · Tap ⚡ Assist';
+      hintEl.innerHTML = 'Left thumb drag to steer · Right thumb: <strong>KHEENCH</strong>, <strong>THUMKA</strong> &amp; <strong>FIRKI</strong>';
     }
+    this.setMode(this.activeMode);
   }
 
-  public setDholEnabled(enabled: boolean): void {
-    if (this.lastDholEnabled === enabled) return;
-    this.lastDholEnabled = enabled;
-    this.dholBtnHud.innerHTML = this.dholIconSvg(enabled);
-    this.dholBtnPause.textContent = enabled ? 'Dhol Beat: On' : 'Dhol Beat: Off';
-    this.dholBtnHud.classList.toggle('is-muted', !enabled);
+  public setDJTrack(track: DJTrackId): void {
+    if (this.lastDJTrack === track) return;
+    this.lastDJTrack = track;
+    const meta = DJ_TRACKS.find((t) => t.id === track) ?? DJ_TRACKS[0];
+    const labelHud = this.djBtnHud.querySelector('.dj-label');
+    const labelMenu = this.djBtnMenu.querySelector('.dj-label');
+    if (labelHud) labelHud.textContent = meta.shortLabel;
+    if (labelMenu) labelMenu.textContent = meta.shortLabel;
+    this.djBtnHud.dataset.track = track;
+    this.djBtnMenu.dataset.track = track;
+    this.djBtnPause.textContent = `Terrace DJ: ${meta.label}`;
   }
 
   public setMuted(muted: boolean): void {
@@ -988,7 +1156,7 @@ export class HUD {
     this.todEl.textContent = data.timeOfDayLabel;
     this.todEl.dataset.phase = data.timeOfDayLabel;
 
-    // Firki Holder Assist button state
+    // Desktop Firki Holder Assist icon button state
     if (data.firkiAssistActive) {
       this.assistBtnEl.classList.add('is-active');
       this.assistBtnEl.disabled = true;
@@ -1003,7 +1171,33 @@ export class HUD {
       this.assistTextEl.textContent = '⚡';
     }
 
-    // Active power-up & mini-event pills
+    // Touch cluster SVG radial cooldown rings & red >80% tension pulse
+    this.touchKheenchBtn.dataset.danger = data.tension >= 80 && data.unbreakableRatio <= 0 ? 'true' : 'false';
+
+    const firkiReady = data.firkiAssistCooldown <= 0 && !data.firkiAssistActive;
+    this.touchFirkiBtn.classList.toggle('is-cooling', !firkiReady && !data.firkiAssistActive);
+    this.touchFirkiBtn.classList.toggle('is-active', data.firkiAssistActive);
+    const firkiProgress = data.firkiAssistActive
+      ? 1
+      : data.firkiAssistCooldown > 0
+        ? Math.max(0, 1 - data.firkiAssistCooldown / data.firkiMaxCooldown)
+        : 1;
+    this.touchFirkiRing.style.strokeDashoffset = `${((1 - firkiProgress) * TOUCH_RING_CIRCUMFERENCE).toFixed(1)}`;
+
+    const thumkaReady = data.thumkaCooldown <= 0 && !data.thumkaActive;
+    this.touchThumkaBtn.classList.toggle('is-cooling', !thumkaReady && !data.thumkaActive);
+    this.touchThumkaBtn.classList.toggle('is-active', data.thumkaActive);
+    const thumkaProgress = data.thumkaActive
+      ? 1
+      : data.thumkaCooldown > 0
+        ? Math.max(0, 1 - data.thumkaCooldown / data.thumkaMaxCooldown)
+        : 1;
+    this.touchThumkaRing.style.strokeDashoffset = `${((1 - thumkaProgress) * TOUCH_RING_CIRCUMFERENCE).toFixed(1)}`;
+
+    // Active power-up, Agni Manjha & mini-event pills
+    this.agniPillEl.dataset.active = data.agniRatio > 0 ? 'true' : 'false';
+    if (data.agniRatio > 0) this.agniFillEl.style.width = `${Math.round(data.agniRatio * 100)}%`;
+
     this.firkiPillEl.dataset.active = data.unbreakableRatio > 0 ? 'true' : 'false';
     if (data.unbreakableRatio > 0) this.firkiFillEl.style.width = `${Math.round(data.unbreakableRatio * 100)}%`;
 
@@ -1042,7 +1236,10 @@ export class HUD {
     this.tensionBarEl.style.width = `${pct}%`;
     this.tensionPctEl.textContent = `${pct}%`;
 
-    if (data.unbreakableRatio > 0) {
+    if (data.agniRatio > 0) {
+      this.tensionWrapEl.dataset.state = 'agni';
+      this.tensionModeEl.textContent = data.isKheench ? 'AGNI MANJHA · 2× KHEENCH!' : 'AGNI MANJHA · 2× ACTIVE!';
+    } else if (data.unbreakableRatio > 0) {
       this.tensionWrapEl.dataset.state = 'unbreakable';
       this.tensionModeEl.textContent = 'GOLDEN FIRKI · UNBREAKABLE';
     } else if (data.isStunned) {
@@ -1061,6 +1258,6 @@ export class HUD {
     }
 
     this.setMuted(data.muted);
-    this.setDholEnabled(data.dholEnabled);
+    this.setDJTrack(data.djTrack);
   }
 }

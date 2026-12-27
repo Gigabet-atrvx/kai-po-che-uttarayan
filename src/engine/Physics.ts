@@ -74,10 +74,10 @@ export function vecDistance(a: Vec2, b: Vec2): number {
   return Math.hypot(b.x - a.x, b.y - a.y);
 }
 
-export function createWindState(): WindState {
-  const initialAngle = -0.35 + (Math.random() - 0.5) * 0.5;
-  const initialSpeed = 62 + Math.random() * 28;
-  const interval = 15 + Math.random() * 5;
+export function createWindState(rng: () => number = Math.random): WindState {
+  const initialAngle = -0.35 + (rng() - 0.5) * 0.5;
+  const initialSpeed = 62 + rng() * 28;
+  const interval = 15 + rng() * 5;
   return {
     vector: {
       x: Math.cos(initialAngle) * initialSpeed,
@@ -89,7 +89,7 @@ export function createWindState(): WindState {
     targetSpeed: initialSpeed,
     shiftTimer: interval,
     shiftInterval: interval,
-    gustPhase: Math.random() * Math.PI * 2,
+    gustPhase: rng() * Math.PI * 2,
     gustFactor: 0,
     justShifted: false,
   };
@@ -100,7 +100,7 @@ export function createWindState(): WindState {
  * while keeping angles mostly cross-sky (never straight down into rooftops)
  * so kites always catch satisfying lift.
  */
-export function updateWind(wind: WindState, dt: number): void {
+export function updateWind(wind: WindState, dt: number, rng: () => number = Math.random): void {
   wind.justShifted = false;
   wind.shiftTimer -= dt;
   wind.gustPhase += dt * 1.15;
@@ -112,9 +112,9 @@ export function updateWind(wind: WindState, dt: number): void {
     let tries = 0;
     while (tries < 10) {
       const candidate =
-        Math.random() < 0.5
-          ? -Math.PI * (0.04 + Math.random() * 0.34) // Right / NE breeze
-          : -Math.PI * (0.66 + Math.random() * 0.30); // Left / NW breeze
+        rng() < 0.5
+          ? -Math.PI * (0.04 + rng() * 0.34) // Right / NE breeze
+          : -Math.PI * (0.66 + rng() * 0.30); // Left / NW breeze
       const delta = Math.abs(Math.atan2(Math.sin(candidate - wind.targetAngle), Math.cos(candidate - wind.targetAngle)));
       if (delta > 0.55 || tries === 9) {
         nextAngle = candidate;
@@ -124,8 +124,8 @@ export function updateWind(wind: WindState, dt: number): void {
     }
 
     wind.targetAngle = nextAngle;
-    wind.targetSpeed = 52 + Math.random() * 58;
-    wind.shiftInterval = 15 + Math.random() * 5;
+    wind.targetSpeed = 52 + rng() * 58;
+    wind.shiftInterval = 15 + rng() * 5;
     wind.shiftTimer = wind.shiftInterval;
     wind.justShifted = true;
   }

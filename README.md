@@ -12,7 +12,8 @@ Select any mode directly from the sleek Title Screen menu bar before clicking **
 - **Festival Campaign:** 10-Level Royal Journey from *Agaasi Dawn* to the *Samrat Showdown*.
 - **Endless Uttarayan:** High-score survival transitioning smoothly through Morning → Afternoon → Sunset → Lantern Night skies, with Royal Bosses rotating every 5 cuts.
 - **Royal Boss Rush:** Fight **Yuvraj → Rani → Raja → Samrat** back-to-back in pure duel intensity.
-- **2P Rooftop Duel:** Local 2-player keyboard clash (**P1:** `WASD` + `Space` Kheench · **P2:** `Arrow Keys` + `Enter` Kheench; first to **3 cuts** claims the rooftop crown).
+- **Daily Challenge:** Deterministic date-seeded (`YYYY-MM-DD`) Uttarayan challenge with identical wind shifts, wave biases, and boss order worldwide — plus one-click **Copy Challenge Score** sharing.
+- **2P Rooftop Duel:** Local 2-player keyboard clash (**P1:** `WASD` + `Space` Kheench · **P2:** `Arrow Keys` + `Enter` Kheench; first to **3 cuts** claims the rooftop crown; *best on Desktop Keyboard*).
 - **Free Fly Sandbox:** Zero-stress practice sky with infinite sparring targets and live **Physics Telemetry** (wind vector, tension %, relative speed, cut power, lift, and FPS).
 
 ---
@@ -40,6 +41,8 @@ Select any mode directly from the sleek Title Screen menu bar before clicking **
 - **Kheench (Hold Click / `Space` / Touch Button):** Pulls the hyperbolic catenary string taut into a glowing golden blade, surging speed & cutting power. Tension builds toward **100%** (vibrates & flashes crimson red above **80%**; snaps at **100%**).
 - **Dheel (Release):** Slackens the string to drift smoothly with the wind and cool tension faster downwind.
 - **Perfect Dheel:** Releasing *Kheench* between **75%–90%** tension flashes **`PERFECT DHEEL!`**, instantly resets tension to **0%**, and grants a `1.5s` speed burst.
+- **Thumka (Dodge Flick):** Double-tap `Space`, Right-Click, or tap **`THUMKA`** (swipe-up gesture also supported on touch) for a sharp corkscrew upward flick with brief invulnerability frames (`3s` cooldown), wind-whoosh SFX, and a spiral trail.
+- **Agni Manjha (Night Lantern Ignition):** In Night skies (Levels 8–10 & Night Endless), flying your string through a glowing floating *Tukkal* ignites it into **Agni Manjha** for `4s` — emitting golden-orange embers and dealing **2× clash damage**.
 - **Firki Holder Assist (`Shift` or `E`, 20s CD):** Rooftop partner spins the spool for `4s` of ultra-fast turning and cutting power.
 - **Thermal Updrafts:** Rising vertical air currents boost upward lift for kites flying through them.
 - **Power-Ups:** **Golden Firki** (0% tension + 5s unbreakable glowing string) & **Wind Gust** (6s speed & cut boost).
@@ -51,7 +54,7 @@ Select any mode directly from the sleek Title Screen menu bar before clicking **
 
 ### Boss Voices, Crowd Cheer & Procedural Audio
 Strictly respects the global Mute toggle (`M`) and unlocks cleanly on first user interaction:
-- Toggleable 8-step **Indian Dhol groove** (`B`) that speeds up on high streaks & *Dhol Fever*.
+- **Agaasi Terrace DJ Switcher (`B`):** Live procedural Web Audio music pill switching between **Garba Dhol** (energetic festival beat accelerating on streaks & *Dhol Fever*), **Sunset Bansuri** (chill Bhupali-raga Indian flute synth with tanpura drone), and **Minimal SFX Only**.
 - Deep ominous **war-horn/dhol rumble** + crimson pulse + **`speechSynthesis` boss entrance voices**:
   - Yuvraj: *"Warning! Yuvraj Patang enters the sky!"*
   - Rani: *"Warning! Rani Patang approaches!"*
@@ -65,6 +68,8 @@ Strictly respects the global Mute toggle (`M`) and unlocks cleanly on first user
 - **Performance Rank Grades (`S`, `A`, `B`, `C`)** on Level Complete, Game Over, and Victory screens.
 - **Instant Uttarayan Postcard Export:** **Save Victory Card** renders and downloads a crisp `1200×630` PNG postcard (`canvas.toDataURL`) featuring Score, Rank Grade, Bosses Defeated, and a *"Kai Po Che!"* stamp.
 - **Accessibility & Judge Telemetry (Settings ⚙):** **Colorblind String Mode** (high-contrast cyan/yellow), **Reduced Screen Shake**, and **Physics Telemetry Overlay**.
+- **Uttarayan Codex (`Festival Guide`):** Interactive scrollable cultural glossary on the Title Screen explaining *Kheench, Dheel, Pench, Thumka, Firki, Manjha, Tukkal, Agaasi*, and *Kai Po Che!* behind the gameplay.
+- **Mobile & Tablet Landscape Optimization:** Viewport-locked fullscreen layout (`viewport-fit=cover`, safe-area insets), automatic portrait-mode **Rotate to Landscape** guard with auto-pause, compact `@media (max-height: 520px)` landscape scaling, and **true multi-touch controls** (left-thumb relative drag steering + right-thumb `KHEENCH` hold button with `>80%` crimson flash, `THUMKA` & `FIRKI` buttons with radial SVG cooldown rings).
 - **8 Rotating Cultural Lore Facts** on Title & Game Over screens (Pols, Undhiyu, Firki, Manjha, Tukkals, Makar Sankranti, Sabarmati Riverfront, and "Kai Po Che!").
 
 ---

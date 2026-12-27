@@ -9,7 +9,7 @@
  *  - Rising sky lanterns (tukkal) at higher dusk waves
  */
 
-import type { WindState } from '../engine/Physics.ts';
+import type { Vec2, WindState } from '../engine/Physics.ts';
 
 interface Spark {
   x: number;
@@ -87,6 +87,7 @@ interface SkyLantern {
   size: number;
   phase: number;
   glow: string;
+  ignitedCooldown: number;
 }
 
 const CONFETTI_COLORS = [
@@ -367,6 +368,75 @@ export class ParticleSystem {
     });
   }
 
+  /** Emits a crisp ivory-cyan corkscrew spiral trail during a Thumka dodge flick. */
+  public emitThumkaSpiral(x: number, y: number): void {
+    const palette = ['#ffffff', '#e0f2fe', '#7dd3fc', '#fde047'];
+    this.emitShockwave(x, y, '#7dd3fc', 64);
+    for (let i = 0; i < 16; i++) {
+      const t = i / 16;
+      const ang = t * Math.PI * 3.5;
+      const r = 10 + t * 24;
+      this.sparks.push({
+        x: x + Math.cos(ang) * r,
+        y: y + Math.sin(ang) * r * 0.6 + t * 28,
+        vx: Math.cos(ang + Math.PI * 0.5) * 90,
+        vy: 60 + Math.random() * 65,
+        life: 0,
+        maxLife: 0.28 + Math.random() * 0.16,
+        size: 2.0 + Math.random() * 1.4,
+        color: palette[i % palette.length],
+      });
+    }
+  }
+
+  /** Emits rising golden-orange embers along an ignited Agni Manjha string. */
+  public emitAgniEmber(x: number, y: number): void {
+    const palette = ['#ffffff', '#fef08a', '#fb923c', '#f97316', '#ef4444'];
+    this.sparks.push({
+      x: x + (Math.random() - 0.5) * 6,
+      y: y + (Math.random() - 0.5) * 6,
+      vx: (Math.random() - 0.5) * 44,
+      vy: -85 - Math.random() * 95,
+      life: 0,
+      maxLife: 0.28 + Math.random() * 0.26,
+      size: 2.0 + Math.random() * 2.2,
+      color: palette[Math.floor(Math.random() * palette.length)],
+    });
+  }
+
+  /**
+   * Tests whether the player's string polyline intersects a rising Night Tukkal lantern.
+   * When hit, flares the lantern with a brief cooldown and returns its world position
+   * so Agni Manjha ignites cleanly.
+   */
+  public checkStringLanternIgnition(poly: Vec2[]): Vec2 | null {
+    if (poly.length < 2 || this.lanterns.length === 0) return null;
+    for (const l of this.lanterns) {
+      if (l.ignitedCooldown > 0) continue;
+      const hitDist = l.size * 2.1 + 14;
+      const hitDistSq = hitDist * hitDist;
+      for (let i = 0; i < poly.length - 1; i++) {
+        const a = poly[i];
+        const b = poly[i + 1];
+        const abx = b.x - a.x;
+        const aby = b.y - a.y;
+        const lenSq = abx * abx + aby * aby;
+        const t = lenSq > 1e-4 ? Math.max(0, Math.min(1, ((l.x - a.x) * abx + (l.y - a.y) * aby) / lenSq)) : 0;
+        const px = a.x + t * abx;
+        const py = a.y + t * aby;
+        const dx = l.x - px;
+        const dy = l.y - py;
+        if (dx * dx + dy * dy <= hitDistSq) {
+          l.ignitedCooldown = 5.0;
+          this.emitShockwave(l.x, l.y, '#fb923c', 74);
+          for (let k = 0; k < 14; k++) this.emitAgniEmber(l.x, l.y);
+          return { x: l.x, y: l.y };
+        }
+      }
+    }
+    return null;
+  }
+
   /**
    * Updates sky streaks, particles & rising sky lanterns (Tukkals).
    * `nightFactor` [0..1] scales up glowing Tukkal count vividly during Night Uttarayan.
@@ -395,10 +465,12 @@ export class ParticleSystem {
         size: 5 + Math.random() * (4.5 + nightFactor * 3.5),
         phase: Math.random() * Math.PI * 2,
         glow: Math.random() < 0.55 ? '#ffcf6b' : '#ff9f43',
+        ignitedCooldown: 0,
       });
     }
     for (let i = this.lanterns.length - 1; i >= 0; i--) {
       const l = this.lanterns[i];
+      if (l.ignitedCooldown > 0) l.ignitedCooldown = Math.max(0, l.ignitedCooldown - dt);
       l.phase += dt * 1.4;
       l.y -= l.speedY * dt;
       l.x += (wind.vector.x * 0.2 + Math.sin(l.phase) * 9) * dt;
@@ -475,7 +547,7 @@ export class ParticleSystem {
   }
 
   /** Renders subtle wind streaks & distant rising sky lanterns behind gameplay kites. */
-  public drawBackdropEffects(ctx: CanvasRenderingContext2D, wind: WindState): void {
+  public drawBackdropEffects(ctx: CanvasRenderingContext2D, wind: WindState, lanternsIgnitable = false): void {
     // Wind streaks
     const angle = wind.angle;
     const speedFactor = Math.min(1.6, Math.max(0.6, wind.speed / 72));
@@ -504,18 +576,27 @@ export class ParticleSystem {
       ctx.stroke();
     }
 
-    // Distant warm glowing sky lanterns
+    // Distant warm glowing sky lanterns (ringed subtly when ignitable for Agni Manjha!)
     for (const l of this.lanterns) {
-      const rad = ctx.createRadialGradient(l.x, l.y, 0.5, l.x, l.y, l.size * 3.8);
-      rad.addColorStop(0, 'rgba(255, 240, 175, 0.9)');
-      rad.addColorStop(0.35, 'rgba(255, 168, 76, 0.35)');
+      const isCooling = l.ignitedCooldown > 0;
+      const rad = ctx.createRadialGradient(l.x, l.y, 0.5, l.x, l.y, l.size * (lanternsIgnitable && !isCooling ? 4.4 : 3.8));
+      rad.addColorStop(0, lanternsIgnitable && !isCooling ? 'rgba(255, 248, 200, 0.98)' : 'rgba(255, 240, 175, 0.9)');
+      rad.addColorStop(0.35, 'rgba(255, 168, 76, 0.38)');
       rad.addColorStop(1, 'rgba(255, 120, 40, 0)');
       ctx.fillStyle = rad;
       ctx.beginPath();
-      ctx.arc(l.x, l.y, l.size * 3.8, 0, Math.PI * 2);
+      ctx.arc(l.x, l.y, l.size * (lanternsIgnitable && !isCooling ? 4.4 : 3.8), 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.fillStyle = l.glow;
+      if (lanternsIgnitable && !isCooling) {
+        ctx.strokeStyle = 'rgba(253, 224, 71, 0.46)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(l.x, l.y, l.size * 1.9, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      ctx.fillStyle = isCooling ? '#fb923c' : l.glow;
       ctx.beginPath();
       ctx.roundRect(l.x - l.size * 0.45, l.y - l.size * 0.65, l.size * 0.9, l.size * 1.25, 2);
       ctx.fill();

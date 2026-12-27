@@ -10,10 +10,9 @@
  *  - Level-complete cadence, firework pops, power-up chimes, bird flutter & UI clicks
  */
 
-import type { RoyalBossKind } from '../data/Catalog.ts';
+import { DJ_TRACKS, loadDJTrack, saveDJTrack, type DJTrackId, type RoyalBossKind } from '../data/Catalog.ts';
 
 const MUTE_STORAGE_KEY = 'kaipoche_muted_v1';
-const DHOL_STORAGE_KEY = 'kaipoche_dhol_v1';
 
 export class SoundManager {
   private ctx: AudioContext | null = null;
@@ -30,10 +29,12 @@ export class SoundManager {
   private tensionGain: GainNode | null = null;
   private tensionCreakCooldown = 0;
 
-  // Rhythmic Indian Dhol pulse state
-  private dholEnabled = true;
+  // Agaasi Terrace DJ state (Garba Dhol / Sunset Bansuri / SFX Only)
+  private djTrack: DJTrackId = 'garba';
   private dholStepTimer = 0;
   private dholStepIndex = 0;
+  private bansuriNoteTimer = 0.2;
+  private bansuriStepIndex = 0;
 
   // Clash crackle cooldown
   private clashSoundCooldown = 0;
@@ -44,32 +45,30 @@ export class SoundManager {
   constructor() {
     try {
       this.muted = localStorage.getItem(MUTE_STORAGE_KEY) === 'true';
-      const savedDhol = localStorage.getItem(DHOL_STORAGE_KEY);
-      this.dholEnabled = savedDhol !== 'false';
     } catch {
       this.muted = false;
-      this.dholEnabled = true;
     }
+    this.djTrack = loadDJTrack();
   }
 
   public isMuted(): boolean {
     return this.muted;
   }
 
-  public isDholEnabled(): boolean {
-    return this.dholEnabled;
+  public getDJTrack(): DJTrackId {
+    return this.djTrack;
   }
 
-  public toggleDhol(): boolean {
-    this.dholEnabled = !this.dholEnabled;
-    try {
-      localStorage.setItem(DHOL_STORAGE_KEY, String(this.dholEnabled));
-    } catch {
-      // Ignore storage quota errors.
-    }
+  public cycleDJTrack(): DJTrackId {
+    const idx = DJ_TRACKS.findIndex((t) => t.id === this.djTrack);
+    const next = DJ_TRACKS[(idx + 1) % DJ_TRACKS.length].id;
+    this.djTrack = next;
+    saveDJTrack(next);
+    this.bansuriNoteTimer = 0.08;
+    this.dholStepTimer = 0.06;
     this.unlock();
     this.playClick();
-    return this.dholEnabled;
+    return next;
   }
 
   /** Toggles global audio mute (including Web Speech announcements) and persists preference. */
@@ -139,8 +138,17 @@ export class SoundManager {
     }
   }
 
-  /** Lazily initializes and resumes the AudioContext on the first user gesture. */
+  /** Lazily initializes and resumes the AudioContext on the first user gesture (iOS/Android safe). */
   public unlock(): void {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        // Trigger voice list population reliably on iOS Safari & Android Chrome.
+        window.speechSynthesis.getVoices();
+      } catch {
+        // Ignore speech initialization errors.
+      }
+    }
+
     if (this.unlocked && this.ctx) {
       if (this.ctx.state === 'suspended') {
         void this.ctx.resume();
@@ -281,21 +289,109 @@ export class SoundManager {
       this.tensionCreakCooldown = 0.26 - tensionRatio * 0.14;
     }
 
-    // Subtle festive rhythmic Indian Dhol groove (accelerates on streaks & Dhol Fever mini-event!).
-    if (isPlaying && this.dholEnabled && !this.muted && this.ctx.state === 'running') {
-      const bpm = Math.min(168, 110 + Math.max(0, streak - 1) * 6 + (dholFever ? 28 : 0));
-      const stepDuration = 60 / bpm / 2;
-      this.dholStepTimer -= dt;
-      if (this.dholStepTimer <= 0) {
-        this.dholStepTimer += stepDuration;
-        this.triggerDholPulseStep(this.dholStepIndex, dholFever ? Math.max(streak, 4) : streak);
-        this.dholStepIndex = (this.dholStepIndex + 1) % 8;
+    // Agaasi Terrace DJ background track switcher (strictly respects global Mute).
+    if (isPlaying && !this.muted && this.ctx.state === 'running') {
+      if (this.djTrack === 'garba') {
+        const bpm = Math.min(168, 110 + Math.max(0, streak - 1) * 6 + (dholFever ? 28 : 0));
+        const stepDuration = 60 / bpm / 2;
+        this.dholStepTimer -= dt;
+        if (this.dholStepTimer <= 0) {
+          this.dholStepTimer += stepDuration;
+          this.triggerDholPulseStep(this.dholStepIndex, dholFever ? Math.max(streak, 4) : streak);
+          this.dholStepIndex = (this.dholStepIndex + 1) % 8;
+        }
+      } else if (this.djTrack === 'bansuri') {
+        this.bansuriNoteTimer -= dt;
+        if (this.bansuriNoteTimer <= 0) {
+          this.bansuriNoteTimer = this.triggerBansuriPhraseStep(this.bansuriStepIndex);
+          this.bansuriStepIndex = (this.bansuriStepIndex + 1) % 12;
+        }
       }
     } else {
       this.dholStepTimer = 0.12;
+      this.bansuriNoteTimer = 0.22;
     }
 
     this.clashSoundCooldown = Math.max(0, this.clashSoundCooldown - dt);
+  }
+
+  /** Plays a soft, airy Bhupali-raga pentatonic note on a procedural Indian Bansuri flute. */
+  private triggerBansuriPhraseStep(step: number): number {
+    if (!this.ctx || !this.masterGain || this.muted) return 0.65;
+    const now = this.ctx.currentTime;
+    // Bhupali pentatonic contour (D4, E4, F#4, A4, B4, D5) with rests (0)
+    const melody = [293.66, 369.99, 440.0, 493.88, 440.0, 0, 587.33, 493.88, 440.0, 369.99, 329.63, 293.66];
+    const durations = [0.55, 0.52, 0.65, 0.85, 0.58, 0.36, 0.72, 0.54, 0.56, 0.62, 0.58, 1.05];
+    const freq = melody[step % melody.length];
+    const dur = durations[step % durations.length];
+
+    // Gentle tanpura fifth drone pulse on phrase downbeats
+    if (step === 0 || step === 6) {
+      const droneFreq = step === 0 ? 146.83 : 220.0;
+      const drone = this.ctx.createOscillator();
+      drone.type = 'triangle';
+      drone.frequency.setValueAtTime(droneFreq, now);
+      const dlp = this.ctx.createBiquadFilter();
+      dlp.type = 'lowpass';
+      dlp.frequency.value = 340;
+      const dg = this.ctx.createGain();
+      dg.gain.setValueAtTime(0.0008, now);
+      dg.gain.linearRampToValueAtTime(0.042, now + 0.35);
+      dg.gain.exponentialRampToValueAtTime(0.0008, now + 2.4);
+      drone.connect(dlp);
+      dlp.connect(dg);
+      dg.connect(this.masterGain);
+      drone.start(now);
+      drone.stop(now + 2.5);
+    }
+
+    if (freq > 0) {
+      const flute = this.ctx.createOscillator();
+      flute.type = 'sine';
+      flute.frequency.setValueAtTime(freq * 0.985, now);
+      flute.frequency.exponentialRampToValueAtTime(freq, now + 0.08);
+
+      // Soft melodic vibrato
+      const lfo = this.ctx.createOscillator();
+      const lfoGain = this.ctx.createGain();
+      lfo.frequency.value = 5.2;
+      lfoGain.gain.value = freq * 0.008;
+      lfo.connect(lfoGain);
+      lfoGain.connect(flute.frequency);
+
+      const fg = this.ctx.createGain();
+      fg.gain.setValueAtTime(0.0008, now);
+      fg.gain.linearRampToValueAtTime(0.068, now + 0.09);
+      fg.gain.setValueAtTime(0.058, now + dur * 0.65);
+      fg.gain.exponentialRampToValueAtTime(0.0008, now + dur + 0.12);
+
+      flute.connect(fg);
+      fg.connect(this.masterGain);
+      flute.start(now);
+      lfo.start(now);
+      flute.stop(now + dur + 0.16);
+      lfo.stop(now + dur + 0.16);
+
+      // Subtle airy bamboo breath tone
+      if (this.noiseBuffer) {
+        const breath = this.ctx.createBufferSource();
+        breath.buffer = this.noiseBuffer;
+        const bp = this.ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(freq * 2.1, now);
+        bp.Q.value = 5.5;
+        const bg = this.ctx.createGain();
+        bg.gain.setValueAtTime(0.0005, now);
+        bg.gain.linearRampToValueAtTime(0.018, now + 0.07);
+        bg.gain.exponentialRampToValueAtTime(0.0005, now + dur);
+        breath.connect(bp);
+        bp.connect(bg);
+        bg.connect(this.masterGain);
+        breath.start(now, Math.random(), dur + 0.05);
+      }
+    }
+
+    return dur * 0.92;
   }
 
   /** Plays one subtle step of an authentic 8-step Uttarayan Dhol groove (Dha - - Na - Dhin - Taa). */
@@ -957,6 +1053,82 @@ export class SoundManager {
       g.connect(this.masterGain!);
       osc.start(t);
       osc.stop(t + 0.56);
+    });
+  }
+
+  /** Crisp upward wrist-flick wind whoosh for the Thumka dodge trick. */
+  public playThumka(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    if (this.noiseBuffer) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(340, now);
+      bp.frequency.exponentialRampToValueAtTime(1950, now + 0.18);
+      bp.Q.value = 3.0;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.28, now + 0.04);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(this.masterGain);
+      src.start(now, Math.random(), 0.26);
+    }
+
+    const flick = this.ctx.createOscillator();
+    flick.type = 'triangle';
+    flick.frequency.setValueAtTime(380, now);
+    flick.frequency.exponentialRampToValueAtTime(920, now + 0.14);
+    const fg = this.ctx.createGain();
+    fg.gain.setValueAtTime(0.09, now);
+    fg.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    flick.connect(fg);
+    fg.connect(this.masterGain);
+    flick.start(now);
+    flick.stop(now + 0.18);
+  }
+
+  /** Fiery flare chime when string ignites into Agni Manjha through a Night Tukkal. */
+  public playAgniIgnite(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    if (this.noiseBuffer) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(920, now);
+      bp.frequency.exponentialRampToValueAtTime(2400, now + 0.22);
+      bp.Q.value = 1.6;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.3, now + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(this.masterGain);
+      src.start(now, Math.random(), 0.44);
+    }
+    [440, 554.37, 659.25, 880].forEach((freq, i) => {
+      const t = now + i * 0.045;
+      const osc = this.ctx!.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(freq, t);
+      const lp = this.ctx!.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(1600, t);
+      const g = this.ctx!.createGain();
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.055, t + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.34);
+      osc.connect(lp);
+      lp.connect(g);
+      g.connect(this.masterGain!);
+      osc.start(t);
+      osc.stop(t + 0.36);
     });
   }
 

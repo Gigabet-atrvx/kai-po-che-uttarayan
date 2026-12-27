@@ -228,6 +228,7 @@ export class Kite {
   public clashHeat = 0;
   public state: KiteState = 'active';
   public stunTimer = 0;
+  public thumkaTimer = 0;
   public spawnProtection = 0;
   public telegraphTimer = 0;
   public alpha = 1;
@@ -549,6 +550,7 @@ export class Kite {
   ): { snappedFromTension: boolean } {
     this.clashHeat = Math.max(0, this.clashHeat - dt * 4.5);
     this.spawnProtection = Math.max(0, this.spawnProtection - dt);
+    this.thumkaTimer = Math.max(0, this.thumkaTimer - dt);
 
     if (this.state === 'cut') {
       this.cutTimer += dt;
@@ -714,10 +716,12 @@ export class Kite {
       this.anchor.y = height - 42;
     }
 
-    // Banking tilt reflects horizontal velocity + wind pressure.
+    // Banking tilt reflects horizontal velocity + wind pressure (corkscrew flick during Thumka!).
     const targetTilt = isStunned
       ? Math.sin(time * 24 + this.phase) * 0.65
-      : clamp(this.vel.x * 0.00145 + wind.vector.x * 0.0012, -0.58, 0.58);
+      : this.thumkaTimer > 0
+        ? Math.sin(this.thumkaTimer * Math.PI * 10) * 0.92
+        : clamp(this.vel.x * 0.00145 + wind.vector.x * 0.0012, -0.58, 0.58);
     this.angle = lerpAngle(this.angle, targetTilt, 1 - Math.exp(-dt * 9.5));
 
     // Update unified catenary string curve (used by renderer & Pench math).

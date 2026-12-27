@@ -14,8 +14,11 @@ import {
   GAME_MODES,
   ROYAL_BOSS_META,
   computeRankGrade,
+  createSeededRandom,
+  generateDailyPlan,
   getManjhaMeta,
   getShapeMeta,
+  getTodayDateKey,
   loadLoadout,
   loadSettings,
   loadUnlockedAchievements,
@@ -24,6 +27,7 @@ import {
   saveUnlockedAchievements,
   type AchievementId,
   type CampaignLevelConfig,
+  type DailyChallengePlan,
   type GameMode,
   type LoadoutConfig,
   type RoyalBossKind,
@@ -61,6 +65,10 @@ const GOLDEN_FIRKI_DURATION = 5.0;
 const WIND_GUST_DURATION = 6.0;
 const FIRKI_ASSIST_DURATION = 4.0;
 const FIRKI_ASSIST_COOLDOWN = 20.0;
+const THUMKA_DURATION = 0.55;
+const THUMKA_COOLDOWN = 3.0;
+const AGNI_DURATION = 4.0;
+const DOUBLE_TAP_SPACE_MS = 320;
 const DUEL_WIN_TARGET = 3;
 
 export class Game {
@@ -126,6 +134,11 @@ export class Game {
   private p1PrevTension = 0;
   private firkiAssistTimer = 0;
   private firkiAssistCooldown = 0;
+  private thumkaTimer = 0;
+  private thumkaCooldown = 0;
+  private agniTimer = 0;
+  private agniEmberCooldown = 0;
+  private lastSpaceTapTime = 0;
   private dholFeverTimer = 0;
   private miniEventSpawnTimer = 18;
   private thermalSpawnTimer = 11;
@@ -133,6 +146,11 @@ export class Game {
   private goldenTrailCooldown = 0;
   private crowdCheerTimer = 0;
   private crowdDuckTimer = 0;
+
+  // Daily Challenge deterministic PRNG state
+  private dailyPlan: DailyChallengePlan | null = null;
+  private dailyRng: (() => number) | null = null;
+  private dailyDateKey = '';
 
   // Telemetry readout
   private lastRelSpeed = 0;
@@ -163,12 +181,16 @@ export class Game {
   private pendingGameOverReason: 'tension' | 'cut' | 'duel2p' = 'cut';
   private gameOverGuardTimer = 0;
   private isTouchDevice = false;
+  private portraitBlocked = false;
 
   // Input state
   private steeringMode: 'pointer' | 'keyboard' = 'pointer';
   private rawPointerPos: Vec2 = { x: 640, y: 300 };
   private pointerPos: Vec2 = { x: 640, y: 300 };
   private steerPointerId: number | null = null;
+  private touchSteerOrigin: Vec2 | null = null;
+  private touchKiteOrigin: Vec2 | null = null;
+  private touchSwipeStart: { x: number; y: number; t: number } | null = null;
   private mouseKheench = false;
   private touchKheench = false;
   private keyKheench = false;
@@ -236,13 +258,22 @@ export class Game {
           const muted = this.sound.toggleMute();
           this.hud.setMuted(muted);
         },
-        onDholToggle: () => {
-          const enabled = this.sound.toggleDhol();
-          this.hud.setDholEnabled(enabled);
+        onDJCycle: () => {
+          const track = this.sound.cycleDJTrack();
+          this.hud.setDJTrack(track);
         },
         onFirkiAssist: () => {
           this.sound.unlock();
           this.triggerFirkiAssist();
+        },
+        onThumka: () => {
+          this.sound.unlock();
+          this.triggerThumka();
+        },
+        onCopyDailyScore: () => {
+          this.sound.unlock();
+          this.sound.playClick();
+          this.copyDailyChallengeScore();
         },
         onLoadoutChange: (loadout) => {
           this.sound.unlock();
@@ -296,10 +327,24 @@ export class Game {
     }
 
     this.resize();
+    this.checkOrientation();
     this.bindEvents();
     this.hud.setMuted(this.sound.isMuted());
-    this.hud.setDholEnabled(this.sound.isDholEnabled());
+    this.hud.setDJTrack(this.sound.getDJTrack());
     this.enterMenu();
+  }
+
+  private getRng(): () => number {
+    return this.mode === 'daily' && this.dailyRng ? this.dailyRng : Math.random;
+  }
+
+  private checkOrientation(): void {
+    const shouldBlock = this.isTouchDevice && window.innerHeight > window.innerWidth;
+    this.portraitBlocked = shouldBlock;
+    this.hud.setRotateOverlayVisible(shouldBlock);
+    if (shouldBlock && this.state === 'PLAYING') {
+      this.setPaused(true);
+    }
   }
 
   private loadHighScore(): number {
@@ -396,14 +441,24 @@ export class Game {
   }
 
   private bindEvents(): void {
-    window.addEventListener('resize', () => this.resize());
+    const onViewportChange = () => {
+      this.resize();
+      this.checkOrientation();
+    };
+    window.addEventListener('resize', onViewportChange);
+    window.addEventListener('orientationchange', () => {
+      onViewportChange();
+      window.setTimeout(onViewportChange, 180);
+    });
 
-    const unlockOnce = () => {
+    // Reliable iOS Safari & Android Chrome Web Audio / Speech unlock on user gestures.
+    const unlockGesture = () => {
       this.sound.unlock();
     };
-    window.addEventListener('pointerdown', unlockOnce, { once: true, passive: true });
-    window.addEventListener('touchstart', unlockOnce, { once: true, passive: true });
-    window.addEventListener('keydown', unlockOnce, { once: true });
+    window.addEventListener('pointerdown', unlockGesture, { passive: true });
+    window.addEventListener('touchstart', unlockGesture, { passive: true });
+    window.addEventListener('touchend', unlockGesture, { passive: true });
+    window.addEventListener('keydown', unlockGesture);
 
     this.canvas.addEventListener('pointerdown', (e) => {
       this.sound.unlock();
@@ -411,8 +466,29 @@ export class Game {
         this.isTouchDevice = true;
         document.documentElement.classList.add('has-touch');
         this.hud.setTouchMode(true);
+        this.checkOrientation();
       }
-      if (this.state !== 'PLAYING' || this.mode === 'duel2p') return;
+      if (this.portraitBlocked || this.state !== 'PLAYING' || this.mode === 'duel2p') return;
+
+      if (e.pointerType === 'touch') {
+        // Left-half relative drag steering so player's thumb never blocks the kite.
+        if (e.clientX < this.width * 0.56 && this.steerPointerId === null && this.player) {
+          this.steeringMode = 'pointer';
+          this.steerPointerId = e.pointerId;
+          this.touchSteerOrigin = { x: e.clientX, y: e.clientY };
+          this.touchKiteOrigin = { x: this.player.pos.x, y: this.player.pos.y };
+          this.touchSwipeStart = { x: e.clientX, y: e.clientY, t: performance.now() };
+          this.rawPointerPos.x = this.player.pos.x;
+          this.rawPointerPos.y = this.player.pos.y;
+        }
+        return;
+      }
+
+      if (e.pointerType === 'mouse' && e.button === 2) {
+        this.triggerThumka();
+        return;
+      }
+
       this.steeringMode = 'pointer';
       this.steerPointerId = e.pointerId;
       this.rawPointerPos.x = e.clientX;
@@ -423,24 +499,44 @@ export class Game {
     });
 
     window.addEventListener('pointermove', (e) => {
-      if (this.state !== 'PLAYING' || this.mode === 'duel2p') return;
-      if (e.pointerType === 'touch' && this.steerPointerId !== null && e.pointerId !== this.steerPointerId) {
+      if (this.portraitBlocked || this.state !== 'PLAYING' || this.mode === 'duel2p') return;
+      if (e.pointerType === 'touch') {
+        if (e.pointerId !== this.steerPointerId || !this.touchSteerOrigin || !this.touchKiteOrigin) return;
+        this.steeringMode = 'pointer';
+        const dx = e.clientX - this.touchSteerOrigin.x;
+        const dy = e.clientY - this.touchSteerOrigin.y;
+        this.rawPointerPos.x = clamp(this.touchKiteOrigin.x + dx * 1.25, 44, this.width - 44);
+        this.rawPointerPos.y = clamp(this.touchKiteOrigin.y + dy * 1.25, 58, this.rooftopY - 96);
+
+        if (this.touchSwipeStart) {
+          const sdx = e.clientX - this.touchSwipeStart.x;
+          const sdy = e.clientY - this.touchSwipeStart.y;
+          const elapsed = performance.now() - this.touchSwipeStart.t;
+          if (sdy < -95 && Math.abs(sdx) < 55 && elapsed < 160) {
+            this.touchSwipeStart = null;
+            this.triggerThumka();
+          }
+        }
         return;
       }
-      if (e.pointerType === 'mouse' || e.pointerId === this.steerPointerId) {
-        this.steeringMode = 'pointer';
-        this.rawPointerPos.x = e.clientX;
-        this.rawPointerPos.y = e.clientY;
-      }
+
+      this.steeringMode = 'pointer';
+      this.rawPointerPos.x = e.clientX;
+      this.rawPointerPos.y = e.clientY;
     });
 
-    window.addEventListener('pointerup', (e) => {
+    const releasePointer = (e: PointerEvent) => {
       if (e.pointerType === 'mouse' && e.button === 0) this.mouseKheench = false;
-      if (e.pointerId === this.steerPointerId) this.steerPointerId = null;
-    });
-
+      if (e.pointerId === this.steerPointerId) {
+        this.steerPointerId = null;
+        this.touchSteerOrigin = null;
+        this.touchKiteOrigin = null;
+        this.touchSwipeStart = null;
+      }
+    };
+    window.addEventListener('pointerup', releasePointer);
     window.addEventListener('pointercancel', (e) => {
-      if (e.pointerId === this.steerPointerId) this.steerPointerId = null;
+      releasePointer(e);
       this.mouseKheench = false;
     });
 
@@ -469,7 +565,7 @@ export class Game {
       }
 
       if (code === 'KeyB' && !e.repeat) {
-        this.hud.setDholEnabled(this.sound.toggleDhol());
+        this.hud.setDJTrack(this.sound.cycleDJTrack());
         return;
       }
 
@@ -502,12 +598,23 @@ export class Game {
         return;
       }
 
-      if (this.state !== 'PLAYING') return;
+      if (this.state !== 'PLAYING' || this.portraitBlocked) return;
 
       this.sound.unlock();
       this.keys.add(code);
 
-      if (code === 'Space') this.keyKheench = true;
+      if (code === 'Space') {
+        if (!e.repeat && this.mode !== 'duel2p') {
+          const now = performance.now();
+          if (now - this.lastSpaceTapTime <= DOUBLE_TAP_SPACE_MS) {
+            this.lastSpaceTapTime = 0;
+            this.triggerThumka();
+          } else {
+            this.lastSpaceTapTime = now;
+          }
+        }
+        this.keyKheench = true;
+      }
 
       if ((code === 'ShiftLeft' || code === 'ShiftRight' || code === 'KeyE') && !e.repeat) {
         this.triggerFirkiAssist();
@@ -532,6 +639,62 @@ export class Game {
       this.keys.delete(e.code);
       if (e.code === 'Space') this.keyKheench = false;
     });
+  }
+
+  /** Sharp corkscrew upward dodge flick with brief invulnerability frames (3s cooldown). */
+  private triggerThumka(): void {
+    if (this.state !== 'PLAYING' || this.mode === 'duel2p' || this.portraitBlocked) return;
+    if (this.thumkaCooldown > 0 || !this.player || this.player.state !== 'active') return;
+
+    this.thumkaTimer = THUMKA_DURATION;
+    this.thumkaCooldown = THUMKA_COOLDOWN;
+    this.player.thumkaTimer = THUMKA_DURATION;
+    this.player.vel.y = -430;
+    this.player.tension = Math.max(0, this.player.tension - 18);
+    this.rawPointerPos.y = clamp(this.player.pos.y - 115, 58, this.rooftopY - 96);
+    this.sound.playThumka();
+    this.particles.emitThumkaSpiral(this.player.pos.x, this.player.pos.y);
+    this.particles.emitBanner('THUMKA!', this.player.pos.x, this.player.pos.y - 34, {
+      subtext: 'DODGE FLICK · INVULNERABLE',
+      color: '#e0f2fe',
+      accent: '#38bdf8',
+      scale: 0.9,
+      duration: 1.0,
+    });
+  }
+
+  private copyDailyChallengeScore(): void {
+    const grade = computeRankGrade(
+      this.score,
+      this.kitesCut,
+      this.perfectDheelsCount,
+      this.bossesDefeatedRun.length,
+      false
+    );
+    const summary = `Kai Po Che! Daily Challenge (${this.dailyDateKey || getTodayDateKey()}) — Score: ${this.score.toLocaleString()} | Rank ${grade} | Cuts: ${this.kitesCut} | Best Streak: ×${this.bestStreak} | https://kai-po-che-mocha.vercel.app`;
+    const onDone = () => this.hud.showToast('Copied!', 'Daily Challenge score copied to clipboard.', '📋');
+
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(summary).then(onDone).catch(() => this.fallbackCopyText(summary, onDone));
+    } else {
+      this.fallbackCopyText(summary, onDone);
+    }
+  }
+
+  private fallbackCopyText(text: string, onDone: () => void): void {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      onDone();
+    } catch {
+      this.hud.showToast('Copy Ready', text.slice(0, 48) + '…', '📋');
+    }
   }
 
   private triggerFirkiAssist(): void {
@@ -599,6 +762,10 @@ export class Game {
     this.perfectDheelBoostTimer = 0;
     this.firkiAssistTimer = 0;
     this.firkiAssistCooldown = 0;
+    this.thumkaTimer = 0;
+    this.thumkaCooldown = 0;
+    this.agniTimer = 0;
+    this.agniEmberCooldown = 0;
     this.dholFeverTimer = 0;
     this.crowdCheerTimer = 0;
     this.crowdDuckTimer = 0;
@@ -615,7 +782,17 @@ export class Game {
     this.rivals = [];
     this.player2 = null;
 
-    this.wind = createWindState();
+    if (this.mode === 'daily') {
+      this.dailyDateKey = getTodayDateKey();
+      this.dailyPlan = generateDailyPlan(this.dailyDateKey);
+      this.dailyRng = createSeededRandom(`kaipoche-run-${this.dailyDateKey}`);
+    } else {
+      this.dailyPlan = null;
+      this.dailyRng = null;
+    }
+
+    const rng = this.getRng();
+    this.wind = createWindState(rng);
     this.score = 0;
     this.kitesCut = 0;
     this.streak = 0;
@@ -643,10 +820,10 @@ export class Game {
     this.cameraZoom = 1;
     this.overheatSparkCooldown = 0;
     this.playerDeathDelay = 0;
-    this.birdSpawnTimer = 11 + Math.random() * 6;
-    this.powerUpSpawnTimer = 8 + Math.random() * 3;
-    this.thermalSpawnTimer = 10 + Math.random() * 4;
-    this.miniEventSpawnTimer = 20 + Math.random() * 5;
+    this.birdSpawnTimer = 11 + rng() * 6;
+    this.powerUpSpawnTimer = 8 + rng() * 3;
+    this.thermalSpawnTimer = 10 + rng() * 4;
+    this.miniEventSpawnTimer = 20 + rng() * 5;
     this.waveClearDelay = 0;
 
     this.player = new Kite(
@@ -672,6 +849,15 @@ export class Game {
       this.dayProgress = 1.4;
       this.lastDayPhase = 'MIDDAY';
       this.startBossRushStage(0);
+    } else if (this.mode === 'daily' && this.dailyPlan) {
+      this.dayProgress = this.dailyPlan.startDayProgress;
+      this.lastDayPhase = this.getTimeOfDayLabel(this.dayProgress);
+      this.queueWave(1);
+      this.hud.showAnnouncement(
+        `DAILY ${this.dailyDateKey} · ${this.dailyPlan.waveBias.toUpperCase()}`,
+        this.dayProgress >= 3.5 ? 'boss' : 'wave',
+        2.5
+      );
     } else if (this.mode === 'duel2p') {
       this.dayProgress = 2.6;
       this.lastDayPhase = 'SUNSET';
@@ -787,44 +973,48 @@ export class Game {
   private queueWave(waveNum: number): void {
     this.wave = waveNum;
     const queue: KiteKind[] = [];
-    const isTukkalWave = waveNum % 3 === 0;
+    const bias = this.mode === 'daily' ? this.dailyPlan?.waveBias : undefined;
+    const isTukkalWave = waveNum % 3 === 0 || (bias === 'tukkal' && waveNum % 2 === 0);
 
     if (waveNum === 1) {
-      queue.push('drifter', 'drifter');
+      queue.push('drifter', bias === 'aggressive' ? 'cutter' : 'drifter');
     } else if (waveNum === 2) {
-      queue.push('drifter', 'cutter', 'drifter');
+      queue.push('drifter', 'cutter', bias === 'aggressive' ? 'cutter' : 'drifter');
     } else if (isTukkalWave) {
       queue.push('drifter', 'boss', 'cutter');
-      if (waveNum >= 6) queue.push('cutter');
+      if (waveNum >= 6 || bias === 'aggressive') queue.push('cutter');
     } else {
       const total = Math.min(6, 3 + Math.floor(waveNum * 0.6));
       for (let i = 0; i < total; i++) {
-        queue.push(i % 2 === 0 ? 'cutter' : 'drifter');
+        queue.push(bias === 'aggressive' || i % 2 === 0 ? 'cutter' : 'drifter');
       }
     }
 
     this.pendingSpawns = queue;
     this.spawnTimer = 0.35;
-    this.hud.showAnnouncement(
-      isTukkalWave ? `WAVE ${waveNum} · GOLDEN TUKKAL (3×)!` : `WAVE ${waveNum}`,
-      isTukkalWave ? 'boss' : 'wave',
-      isTukkalWave ? 2.6 : 1.85
-    );
-    this.sound.playWaveChime(isTukkalWave);
+    if (this.mode !== 'daily' || waveNum > 1) {
+      this.hud.showAnnouncement(
+        isTukkalWave ? `WAVE ${waveNum} · GOLDEN TUKKAL (3×)!` : `WAVE ${waveNum}`,
+        isTukkalWave ? 'boss' : 'wave',
+        isTukkalWave ? 2.6 : 1.85
+      );
+      this.sound.playWaveChime(isTukkalWave);
+    }
   }
 
   private spawnRival(kind: KiteKind): void {
-    const fromLeft = Math.random() < 0.5;
+    const rng = this.getRng();
+    const fromLeft = rng() < 0.5;
     const anchorX = fromLeft
-      ? this.width * (0.08 + Math.random() * 0.24)
-      : this.width * (0.68 + Math.random() * 0.24);
+      ? this.width * (0.08 + rng() * 0.24)
+      : this.width * (0.68 + rng() * 0.24);
     const startX = fromLeft ? 48 : this.width - 48;
-    const startY = clamp(95 + Math.random() * (this.rooftopY * 0.42), 80, this.rooftopY - 140);
+    const startY = clamp(95 + rng() * (this.rooftopY * 0.42), 80, this.rooftopY - 140);
 
     const kite = new Kite(
       kind,
       { x: startX, y: startY },
-      { x: anchorX, y: this.rooftopY - 6 - Math.random() * 10 },
+      { x: anchorX, y: this.rooftopY - 6 - rng() * 10 },
       this.wave,
       this.paletteCounter++
     );
@@ -842,9 +1032,10 @@ export class Game {
   }
 
   private spawnRoyalBoss(kind: RoyalBossKind, hpOverride?: number): void {
+    const rng = this.getRng();
     const meta = ROYAL_BOSS_META[kind];
     const hp = hpOverride ?? meta.defaultHp;
-    const fromLeft = Math.random() < 0.5;
+    const fromLeft = rng() < 0.5;
     const anchorX = fromLeft ? this.width * 0.16 : this.width * 0.84;
     const startX = fromLeft ? 62 : this.width - 62;
     const startY = clamp(this.rooftopY * 0.26, 92, this.rooftopY - 190);
@@ -882,6 +1073,9 @@ export class Game {
     this.keyKheench = false;
     this.touchKheench = false;
     this.steerPointerId = null;
+    this.touchSteerOrigin = null;
+    this.touchKiteOrigin = null;
+    this.touchSwipeStart = null;
     this.keys.clear();
   }
 
@@ -934,7 +1128,10 @@ export class Game {
     if (this.crowdCheerTimer > 0) this.crowdCheerTimer = Math.max(0, this.crowdCheerTimer - dt);
     if (this.crowdDuckTimer > 0) this.crowdDuckTimer = Math.max(0, this.crowdDuckTimer - dt);
 
-    updateWind(this.wind, simDt);
+    updateWind(this.wind, simDt, this.getRng());
+    if (this.mode === 'daily' && this.dailyPlan?.waveBias === 'windy' && this.state === 'PLAYING') {
+      this.wind.targetSpeed = Math.max(this.wind.targetSpeed, 88);
+    }
     if (this.mode === 'campaign' && this.state === 'PLAYING') {
       this.wind.targetSpeed = Math.min(this.wind.targetSpeed, this.getCampaignConfig().maxWindSpeed);
     }
@@ -957,10 +1154,12 @@ export class Game {
                 ? 2.8
                 : this.mode === 'sandbox'
                   ? 0.6
-                  : this.getEndlessDayTarget(this.score);
+                  : this.mode === 'daily' && this.dailyPlan
+                    ? Math.max(this.dailyPlan.startDayProgress, this.getEndlessDayTarget(this.score))
+                    : this.getEndlessDayTarget(this.score);
     this.dayProgress = lerp(this.dayProgress, targetDay, 1 - Math.exp(-dt * 0.52));
     const currentPhase = this.getTimeOfDayLabel(this.dayProgress);
-    if (this.state === 'PLAYING' && this.mode === 'endless' && currentPhase !== this.lastDayPhase) {
+    if (this.state === 'PLAYING' && (this.mode === 'endless' || this.mode === 'daily') && currentPhase !== this.lastDayPhase) {
       this.lastDayPhase = currentPhase;
       this.hud.showAnnouncement(`ENTERING ${currentPhase}!`, currentPhase === 'NIGHT' ? 'boss' : 'wave', 2.2);
     }
@@ -1114,15 +1313,20 @@ export class Game {
       isStunned: false,
       unbreakableRatio: 0,
       windBoostRatio: 0,
+      agniRatio: 0,
       firkiAssistCooldown: 0,
+      firkiMaxCooldown: FIRKI_ASSIST_COOLDOWN,
       firkiAssistActive: false,
+      thumkaCooldown: 0,
+      thumkaMaxCooldown: THUMKA_COOLDOWN,
+      thumkaActive: false,
       miniEventLabel: null,
       p1Wins: this.p1Wins,
       p2Wins: this.p2Wins,
       p2Tension: this.player2.tension,
       wind: this.wind,
       muted: this.sound.isMuted(),
-      dholEnabled: this.sound.isDholEnabled(),
+      djTrack: this.sound.getDJTrack(),
     });
   }
 
@@ -1203,13 +1407,22 @@ export class Game {
     if (this.perfectDheelBoostTimer > 0) this.perfectDheelBoostTimer = Math.max(0, this.perfectDheelBoostTimer - simDt);
     if (this.firkiAssistTimer > 0) this.firkiAssistTimer = Math.max(0, this.firkiAssistTimer - simDt);
     if (this.firkiAssistCooldown > 0) this.firkiAssistCooldown = Math.max(0, this.firkiAssistCooldown - dt);
+    if (this.thumkaTimer > 0) this.thumkaTimer = Math.max(0, this.thumkaTimer - dt);
+    if (this.thumkaCooldown > 0) this.thumkaCooldown = Math.max(0, this.thumkaCooldown - dt);
+    if (this.agniTimer > 0) this.agniTimer = Math.max(0, this.agniTimer - simDt);
     if (this.dholFeverTimer > 0) this.dholFeverTimer = Math.max(0, this.dholFeverTimer - simDt);
 
-    // Queue Endless Royal Boss rotation every 5 cuts
-    if (this.mode === 'endless' && this.pendingEndlessBoss && this.player?.state === 'active' && !this.hasActiveRoyalBoss()) {
+    // Queue Endless / Daily Royal Boss rotation every 5 cuts
+    if (
+      (this.mode === 'endless' || this.mode === 'daily') &&
+      this.pendingEndlessBoss &&
+      this.player?.state === 'active' &&
+      !this.hasActiveRoyalBoss()
+    ) {
       this.pendingEndlessBoss = false;
+      const bossList = this.mode === 'daily' && this.dailyPlan ? this.dailyPlan.bossOrder : BOSS_RUSH_ORDER;
       const bossIdx = Math.min(3, Math.floor(this.kitesCut / 5) - 1);
-      const kind = BOSS_RUSH_ORDER[clamp(bossIdx, 0, 3)];
+      const kind = bossList[clamp(bossIdx, 0, 3)];
       this.spawnRoyalBoss(kind, kind === 'samrat' ? 3 : 2);
     }
 
@@ -1280,13 +1493,41 @@ export class Game {
 
       if (snappedFromTension && this.mode !== 'sandbox') {
         this.triggerPlayerLoss('tension');
-      } else if (this.player.state === 'active' && this.player.tension > 80 && this.player.stringPoints.length > 4) {
-        this.overheatSparkCooldown -= dt;
-        if (this.overheatSparkCooldown <= 0) {
-          const pts = this.player.stringPoints;
-          const sample = pts[2 + Math.floor(Math.random() * (pts.length - 4))];
-          this.particles.emitOverheatSpark(sample.x, sample.y);
-          this.overheatSparkCooldown = 0.045;
+      } else if (this.player.state === 'active' && this.player.stringPoints.length > 4) {
+        // Night Agni Manjha mechanic: fly string through a glowing Tukkal lantern to ignite 2× fire!
+        if (this.dayProgress >= 3.5) {
+          const hitLantern = this.particles.checkStringLanternIgnition(this.player.stringPoints);
+          if (hitLantern) {
+            this.agniTimer = AGNI_DURATION;
+            this.sound.playAgniIgnite();
+            this.particles.emitBanner('AGNI MANJHA!', hitLantern.x, hitLantern.y - 26, {
+              subtext: 'LANTERN IGNITED · 2× CLASH POWER!',
+              color: '#fef08a',
+              accent: '#f97316',
+              scale: 1.04,
+              duration: 1.5,
+            });
+          }
+        }
+
+        if (this.agniTimer > 0) {
+          this.agniEmberCooldown -= dt;
+          if (this.agniEmberCooldown <= 0) {
+            const pts = this.player.stringPoints;
+            const sample = pts[2 + Math.floor(Math.random() * (pts.length - 4))];
+            this.particles.emitAgniEmber(sample.x, sample.y);
+            this.agniEmberCooldown = 0.045;
+          }
+        }
+
+        if (this.player.tension > 80) {
+          this.overheatSparkCooldown -= dt;
+          if (this.overheatSparkCooldown <= 0) {
+            const pts = this.player.stringPoints;
+            const sample = pts[2 + Math.floor(Math.random() * (pts.length - 4))];
+            this.particles.emitOverheatSpark(sample.x, sample.y);
+            this.overheatSparkCooldown = 0.045;
+          }
         }
       }
     }
@@ -1316,12 +1557,13 @@ export class Game {
         if (rival.kind === 'samrat' && rival.state === 'active') {
           rival.bossAbilityTimer -= simDt;
           if (rival.bossAbilityTimer <= 0) {
+            const rng = this.getRng();
             rival.bossAbilityTimer = 6.5;
             this.wind.targetAngle =
-              Math.random() < 0.5
-                ? -Math.PI * (0.06 + Math.random() * 0.25)
-                : -Math.PI * (0.7 + Math.random() * 0.24);
-            this.wind.targetSpeed = 98 + Math.random() * 24;
+              rng() < 0.5
+                ? -Math.PI * (0.06 + rng() * 0.25)
+                : -Math.PI * (0.7 + rng() * 0.24);
+            this.wind.targetSpeed = 98 + rng() * 24;
             this.sound.playWindShift();
             this.hud.showAnnouncement('SAMRAT WIND SHIFT!', 'wind', 1.8);
           }
@@ -1349,7 +1591,7 @@ export class Game {
     this.birdSpawnTimer -= simDt;
     if (this.mode !== 'sandbox' && this.birdSpawnTimer <= 0 && this.birds.length < 2) {
       this.birds.push(new BirdFlock(this.width, this.rooftopY));
-      this.birdSpawnTimer = Math.max(9.5, 16 - this.wave * 0.5) + Math.random() * 6;
+      this.birdSpawnTimer = Math.max(9.5, 16 - this.wave * 0.5) + this.getRng()() * 6;
     }
 
     if (this.player && this.player.state === 'active') {
@@ -1377,6 +1619,8 @@ export class Game {
     } else if (this.mode === 'bossrush') {
       const bKind = BOSS_RUSH_ORDER[this.bossRushIndex];
       statusLabel = `Boss Rush ${this.bossRushIndex + 1}/4 • ${ROYAL_BOSS_META[bKind].title.split(' ')[0]}`;
+    } else if (this.mode === 'daily') {
+      statusLabel = `DAILY • ${this.dailyDateKey}`;
     } else if (this.mode === 'sandbox') {
       statusLabel = 'FREE FLY SANDBOX';
     }
@@ -1402,15 +1646,20 @@ export class Game {
       isStunned: this.player ? this.player.stunTimer > 0 : false,
       unbreakableRatio: clamp(this.unbreakableTimer / GOLDEN_FIRKI_DURATION, 0, 1),
       windBoostRatio: clamp(Math.max(this.windBoostTimer, this.perfectDheelBoostTimer) / WIND_GUST_DURATION, 0, 1),
+      agniRatio: clamp(this.agniTimer / AGNI_DURATION, 0, 1),
       firkiAssistCooldown: this.firkiAssistCooldown,
+      firkiMaxCooldown: FIRKI_ASSIST_COOLDOWN,
       firkiAssistActive: this.firkiAssistTimer > 0,
+      thumkaCooldown: this.thumkaCooldown,
+      thumkaMaxCooldown: THUMKA_COOLDOWN,
+      thumkaActive: this.thumkaTimer > 0,
       miniEventLabel,
       p1Wins: 0,
       p2Wins: 0,
       p2Tension: 0,
       wind: this.wind,
       muted: this.sound.isMuted(),
-      dholEnabled: this.sound.isDholEnabled(),
+      djTrack: this.sound.getDJTrack(),
     });
   }
 
@@ -1472,7 +1721,7 @@ export class Game {
     this.thermalSpawnTimer -= dt;
     if (this.thermalSpawnTimer <= 0 && this.thermals.length < 1 && this.mode !== 'duel2p') {
       this.thermals.push(new ThermalUpdraft(this.width));
-      this.thermalSpawnTimer = 15 + Math.random() * 6;
+      this.thermalSpawnTimer = 15 + this.getRng()() * 6;
     }
     for (let i = this.thermals.length - 1; i >= 0; i--) {
       this.thermals[i].update(dt, this.wind, this.width);
@@ -1489,9 +1738,10 @@ export class Game {
   private updatePowerUps(dt: number): void {
     this.powerUpSpawnTimer -= dt;
     if (this.powerUpSpawnTimer <= 0 && this.powerUps.length < 2 && this.player?.state === 'active') {
-      const type: PowerUpType = Math.random() < 0.5 ? 'firki' : 'gust';
+      const rng = this.getRng();
+      const type: PowerUpType = rng() < 0.5 ? 'firki' : 'gust';
       this.powerUps.push(new PowerUp(type, this.width, this.rooftopY, this.wind));
-      this.powerUpSpawnTimer = 14 + Math.random() * 5.5;
+      this.powerUpSpawnTimer = 14 + rng() * 5.5;
     }
 
     for (let i = this.powerUps.length - 1; i >= 0; i--) {
@@ -1527,11 +1777,12 @@ export class Game {
   }
 
   private updateMiniEvents(dt: number): void {
-    if (this.mode !== 'campaign' && this.mode !== 'endless') return;
+    if (this.mode !== 'campaign' && this.mode !== 'endless' && this.mode !== 'daily') return;
     this.miniEventSpawnTimer -= dt;
     if (this.miniEventSpawnTimer <= 0 && this.eventPickups.length === 0 && this.dholFeverTimer <= 0) {
-      this.miniEventSpawnTimer = 24 + Math.random() * 8;
-      const roll = Math.random();
+      const rng = this.getRng();
+      this.miniEventSpawnTimer = 24 + rng() * 8;
+      const roll = rng();
       if (roll < 0.34) {
         this.dholFeverTimer = 10;
         this.sound.playComboFlourish(false);
@@ -1605,7 +1856,7 @@ export class Game {
       const flock = this.birds[i];
       flock.update(dt, this.width);
       if (this.state === 'PLAYING' && this.mode !== 'sandbox') {
-        if (this.player && this.player.state === 'active') {
+        if (this.player && this.player.state === 'active' && this.thumkaTimer <= 0) {
           const hit = flock.checkHit(this.player.pos, this.player.getHitRadius());
           if (hit) {
             this.player.applyStun(1.05);
@@ -1652,12 +1903,15 @@ export class Game {
       rival.clashHeat = 1;
 
       const relSpeed = Math.hypot(player.vel.x - rival.vel.x, player.vel.y - rival.vel.y);
-      const isUnbreakable = this.unbreakableTimer > 0 || this.mode === 'sandbox';
+      const isInvuln = this.thumkaTimer > 0;
+      const isUnbreakable = this.unbreakableTimer > 0 || isInvuln || this.mode === 'sandbox';
+      const agniMult = this.agniTimer > 0 ? 2.0 : 1.0;
       const cutBonus = (this.windBoostTimer > 0 ? 35 : 0) + (this.firkiAssistTimer > 0 ? 45 : 0);
       const playerPower =
-        calculatePenchPower(player.isKheench, player.tension / 100, relSpeed, player.strengthBonus + cutBonus) *
+        (calculatePenchPower(player.isKheench, player.tension / 100, relSpeed, player.strengthBonus + cutBonus) *
           manjhaMeta.cutPowerMult +
-        (isUnbreakable ? 65 : 0);
+          (this.unbreakableTimer > 0 ? 65 : 0)) *
+        agniMult;
       const rivalPower = calculatePenchPower(rival.isKheench, rival.tension / 100, relSpeed * 0.85, rival.strengthBonus);
 
       this.lastRelSpeed = relSpeed;
@@ -1667,7 +1921,13 @@ export class Game {
       const winning = isUnbreakable || diff >= -4;
 
       const prev = this.clashProgress.get(rival.id) ?? 0;
-      const rate = isUnbreakable ? Math.max(5.5, diff * 0.18) : diff >= 0 ? Math.max(2.1, diff * 0.145) : Math.min(-1.8, diff * 0.125);
+      const rate = isInvuln
+        ? Math.max(0, diff * 0.08)
+        : isUnbreakable
+          ? Math.max(5.5, diff * 0.18)
+          : diff >= 0
+            ? Math.max(2.1, diff * 0.145)
+            : Math.min(-1.8, diff * 0.125);
       const next = prev + rate * dt;
       this.clashProgress.set(rival.id, next);
 
@@ -1753,7 +2013,7 @@ export class Game {
       this.levelCuts += 1;
     }
 
-    if (this.mode === 'endless' && this.kitesCut >= this.nextEndlessBossCut) {
+    if ((this.mode === 'endless' || this.mode === 'daily') && this.kitesCut >= this.nextEndlessBossCut) {
       this.nextEndlessBossCut += 5;
       this.pendingEndlessBoss = true;
     }
@@ -1954,6 +2214,8 @@ export class Game {
       rankGrade: grade,
       reason: this.pendingGameOverReason,
       modeLabel: modeMeta.label,
+      isDaily: this.mode === 'daily',
+      dailyDateKey: this.dailyDateKey,
     });
     this.hud.setScreen('GAMEOVER', this.highScore);
   }
@@ -2003,6 +2265,8 @@ export class Game {
       unbreakableActive: this.unbreakableTimer > 0,
       windBoostActive: this.windBoostTimer > 0 || this.perfectDheelBoostTimer > 0,
       firkiAssistActive: this.firkiAssistTimer > 0,
+      agniActive: this.agniTimer > 0,
+      thumkaActive: this.thumkaTimer > 0,
       dholFeverActive: this.dholFeverTimer > 0,
       playerManjha: this.loadout.manjha,
       colorblindStrings: this.settings.colorblindStrings,
