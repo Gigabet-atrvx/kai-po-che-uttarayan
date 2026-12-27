@@ -2,70 +2,70 @@
 
 **Live Demo:** [https://kai-po-che-mocha.vercel.app](https://kai-po-che-mocha.vercel.app)
 
-An atmospheric, physics-driven 2D kite-cutting duel built with **Vite**, **Vanilla TypeScript**, and **HTML5 Canvas** — celebrating India's vibrant **Makar Sankranti (Uttarayan)** rooftop kite festival in Ahmedabad. With zero heavy external image or audio assets, every kite, skyline silhouette, catenary string, spark shower, firework, and *dhol* beat is generated procedurally in real time for instant load times on Vercel or Netlify.
+A competition-grade, physics-driven 2D kite-cutting game built with **Vite**, **Vanilla TypeScript**, and **HTML5 Canvas** — celebrating Ahmedabad's iconic **Makar Sankranti (Uttarayan)** rooftop kite festival. Zero heavy external image or audio assets: every kite, mandala pattern, skyline silhouette, catenary string, spark shower, firework, spectator, crowd cheer, and *dhol* beat is synthesized procedurally in real time.
 
 ---
 
-## Uttarayan Festival Theme & Cultural Concept
+## Game Modes (Top Glassmorphic Menu Bar)
 
-Every January 14, the rooftops (*agaasis*) of Ahmedabad transform into lively duel arenas against a changing winter sky. Flyers grip handcrafted wooden spools (*firkis*) wrapped in glass-coated fighting thread (*manjha*) and duel over the Old City's heritage domes and *pols*:
-
-- **Patang:** Traditional diamond fighter kite built from tissue paper and bowed bamboo (*kaman* and *tadda*).
-- **Kheench:** Pulling the string razor-tight to gain speed, lift, and slicing edge.
-- **Dheel:** Releasing slack to glide with the wind, dodge incoming attacks, and cool tension.
-- **Pench:** The tense mid-air crossing where two *manjha* strings grind together in a shower of golden-orange sparks.
-- **"Kai Po Che!":** The iconic Gujarati victory shout echoing across the terraces the instant a rival's string snaps free!
-
----
-
-## Gameplay Mechanics
-
-| Mechanic | Control / Trigger | Effect |
-| --- | --- | --- |
-| **Dual Steering** | Mouse / Trackpad (smoothed) · Touch Drag · Arrow Keys / WASD | Crisp aerodynamic flight across the shifting wind field |
-| **Kheench (Pull & Cut)** | Hold `Left Click`, `Spacebar`, or Touch `KHEENCH` button | Pulls the catenary curve taut into a glowing golden blade, surges speed and cutting power, and fills the **Tension Meter** (vibrates & flashes red above **80%**, snaps at **100%**!) |
-| **Dheel (Release & Cool)** | Release Click / `Spacebar` / button | Slackens the *manjha*, glides gracefully with the wind, dodges attacks, and cools down Tension faster downwind |
-| **Pench Physics** | String-to-string intersection | Emits escalating golden-orange sparks and crackling friction pops; higher **Active Tension + Relative Speed** slices the opponent with `100ms` slow-mo hitstop, directional shake, confetti, and tumbling cut-kite trail |
-| **Dynamic Wind & Birds** | Shifts every 15–20s / periodic flocks | Shown by a rotating HUD compass, countdown arc, and wind streaks; bird flocks briefly stun kites (both player and rivals!) |
-| **Shortcuts** | `P` / `Esc` Pause · `B` Dhol Beat · `M` Mute | Instant pause overlay and persistent audio/rhythm toggles |
-
-### Game Modes
-
-#### 1. Festival Campaign (5 Levels)
-- **Level 1 — Morning Rooftops (*Agaasi Dawn*):** Bright morning sky, gentle wind. Goal: Cut **3 Patang** kites.
-- **Level 2 — Pols of Ahmedabad (*Midday Gusts*):** Stronger shifting winds, introduces aggressive **Fighter** kites. Goal: Cut **5 kites**.
-- **Level 3 — Golden Hour Pench (*Sunset Duel*):** Deep orange sunset, faster winds, introduces rare **Golden Tukkal** kites (`3×` points). Goal: Cut **7 kites**.
-- **Level 4 — Night Tukkals (*Lantern Sky*):** Night Uttarayan with rising paper lanterns (*Tukkals*) and blazing rooftop string lights. Goal: Cut **8 kites + Mini-Boss** (2-clash Golden Tukkal).
-- **Level 5 — The Grand Finale (*Raja Patang Showdown*):** Dramatic crimson-gold sky. Defeat the **Raja Patang** (**3 Pench clashes**) to unlock the **UTTARAYAN CHAMPION!** Victory Screen with fireworks and a button to continue into Endless Mode.
-
-#### 2. Endless Uttarayan
-- Transitions seamlessly across **Bright Morning → Golden Afternoon → Deep Orange Sunset → Night Uttarayan** as your score climbs.
-- Spawns a **Raja Patang** Royal Boss every **5 kites cut**.
-
-### Rival Kite Archetypes & Power-Ups
-- **Patang:** Agile, colorful traditional diamond kite that dodges charged *Kheench* swings.
-- **Fighter:** Aggressive red/black kite that stalks your string midpoint to force a *Pench*.
-- **Golden Tukkal:** Rare glowing kite worth **3× points** with crown filigree, twin ribbon tails, and a shimmering gold trail.
-- **Raja Patang (Boss):** Large imperial kite with floating diamond HP pips (`2` clashes in Endless / `3` in Finale), war-horn entrance, crimson warning border, and massive confetti + fireworks climax.
-- **Golden Firki (Power-Up):** Instantly cools Tension to **0%** and grants **5 seconds** of an unbreakable, glowing white-gold string.
-- **Wind Gust (Power-Up):** Grants **6 seconds** of speed (`+38%`) and cutting-power boost.
-
-### Dynamic Voices & Procedural Audio
-Strictly respects the global Mute toggle (`M`) and unlocks cleanly on first click/tap:
-- **Rhythmic Indian Dhol Pulse:** Toggleable 8-step *Dhol* groove (`B`) that speeds up gently from `110` toward `144 BPM` on high streaks.
-- **3×+ Combo Flourish:** Warm detuned brass/*shehnai* swell + sparkling bell cascade.
-- **Raja Patang Danger Entrance:** Ominous Web Audio war-horn/dhol rumble + deep `speechSynthesis` announcement (**"Warning! Raja Patang approaches!"**) paired with a flashing crimson screen border.
-- **Raja Patang Defeated:** Crowd-cheer synth swell, brass/dhol fanfare, fireworks, and a hyped **`"KAI PO CHE!"`** shout.
+Select any mode directly from the sleek Title Screen menu bar before clicking **Fly Now**:
+- **Festival Campaign:** 10-Level Royal Journey from *Agaasi Dawn* to the *Samrat Showdown*.
+- **Endless Uttarayan:** High-score survival transitioning smoothly through Morning → Afternoon → Sunset → Lantern Night skies, with Royal Bosses rotating every 5 cuts.
+- **Royal Boss Rush:** Fight **Yuvraj → Rani → Raja → Samrat** back-to-back in pure duel intensity.
+- **2P Rooftop Duel:** Local 2-player keyboard clash (**P1:** `WASD` + `Space` Kheench · **P2:** `Arrow Keys` + `Enter` Kheench; first to **3 cuts** claims the rooftop crown).
+- **Free Fly Sandbox:** Zero-stress practice sky with infinite sparring targets and live **Physics Telemetry** (wind vector, tension %, relative speed, cut power, lift, and FPS).
 
 ---
 
-## Tech Stack & Tools Used
+## 10-Level Royal Campaign & 4 Royal Bosses
 
-- **Vite 6** — Instant HMR dev server and optimized static production bundle
-- **TypeScript 5 (Strict Mode)** — Strictly typed physics, entity state, and UI contracts
-- **HTML5 2D Canvas** — Retina DPR rendering, 5-stage sky gradients, Old Ahmedabad skyline silhouettes, catenary strings, Verlet tails, and fireworks/particles
-- **Web Audio API & Web Speech API** — Zero-asset procedural sound synthesis, *dhol* sequencer, crowd cheer, and dramatic voice cues
-- **localStorage** — High score, first-run tutorial status, mute state, and *dhol* rhythm preference
+| Level | Title | Sky Stage | Goal / Boss |
+| --- | --- | --- | --- |
+| **1** | Agaasi Dawn | Bright morning sky w/ sunbeams | Cut **3 Patang** kites |
+| **2** | Pols of Ahmedabad | Warm morning sun | Cut **4 kites** (introduces Fighters) |
+| **3** | **YUVRAJ DUEL** | Crisp midday sky | Defeat **Yuvraj Patang** (royal blue/silver, **2 Pench clashes**) |
+| **4** | Midday Gusts | Strong shifting winds | Cut **5 kites** (Golden Firki drops) |
+| **5** | Golden Tukkal Skies | Late afternoon glow | Cut **6 kites** (introduces Golden Tukkals, 3× points) |
+| **6** | **RANI DUEL** | Magenta-orange sunset | Defeat **Rani Patang** (crimson-magenta mandala + 2 escorts, **2 clashes**) |
+| **7** | Twilight Pench | Deep purple-orange dusk | Cut **7 kites** (faster Fighters) |
+| **8** | **RAJA DUEL** | Lantern-lit night sky | Defeat **Raja Patang** (royal crimson/gold, **3 clashes**) |
+| **9** | Festival of Tukkals | Full Night Uttarayan | Cut **8 kites** (intense shifts & rising Tukkals) |
+| **10** | **SAMRAT SHOWDOWN** | Starry night finale | Defeat **Samrat Patang** (obsidian-gold Emperor w/ wind-shift power & triple-ribbon tails, **4 clashes**) → **Victory Screen + Fireworks Show!** |
+
+---
+
+## Core Mechanics & Features
+
+### Kheench vs Dheel & Pench Physics
+- **Kheench (Hold Click / `Space` / Touch Button):** Pulls the hyperbolic catenary string taut into a glowing golden blade, surging speed & cutting power. Tension builds toward **100%** (vibrates & flashes crimson red above **80%**; snaps at **100%**).
+- **Dheel (Release):** Slackens the string to drift smoothly with the wind and cool tension faster downwind.
+- **Perfect Dheel:** Releasing *Kheench* between **75%–90%** tension flashes **`PERFECT DHEEL!`**, instantly resets tension to **0%**, and grants a `1.5s` speed burst.
+- **Firki Holder Assist (`Shift` or `E`, 20s CD):** Rooftop partner spins the spool for `4s` of ultra-fast turning and cutting power.
+- **Thermal Updrafts:** Rising vertical air currents boost upward lift for kites flying through them.
+- **Power-Ups:** **Golden Firki** (0% tension + 5s unbreakable glowing string) & **Wind Gust** (6s speed & cut boost).
+- **Agaasi Mini-Events (10s random events):** *Kite Loot (Lootna)*, *Dhol Fever* (faster rhythm + 2× points), and *Undhiyu & Jalebi Drop* (tension reset + shield).
+
+### Patang Bazaar Loadout (`localStorage`)
+- **Kite Shapes:** *Classic Patang* (balanced), *Chand Tara* (faster turning), *Gedi* (extra stability in high winds).
+- **Manjha Threads:** *Cotton Saddi* (`25%` slower tension buildup), *Bareilly Manjha* (`25%` stronger cutting power), *Neon Night Thread* (high-vis glow in dusk/night levels).
+
+### Boss Voices, Crowd Cheer & Procedural Audio
+Strictly respects the global Mute toggle (`M`) and unlocks cleanly on first user interaction:
+- Toggleable 8-step **Indian Dhol groove** (`B`) that speeds up on high streaks & *Dhol Fever*.
+- Deep ominous **war-horn/dhol rumble** + crimson pulse + **`speechSynthesis` boss entrance voices**:
+  - Yuvraj: *"Warning! Yuvraj Patang enters the sky!"*
+  - Rani: *"Warning! Rani Patang approaches!"*
+  - Raja: *"Warning! Raja Patang approaches!"*
+  - Samrat: *"Danger! Samrat Patang, the Emperor of the Skies, has arrived!"*
+- Royal Boss defeats trigger **fireworks**, **confetti storms**, brass/dhol fanfare, layered **crowd-cheer synth swell**, and an energetic **`"KAI PO CHE!"`** shout.
+
+### Visual Polish, Achievements, Postcard Export & Accessibility
+- **Animated Agaasi Rooftop Crowd:** Spectators along silhouetted terraces cheer and wave glowing sparklers on cuts, or duck when a Royal Boss enters.
+- **6 Persistent Achievements:** *First Pench*, *Cool Hand*, *Perfect Dheel Master*, *Yuvraj Victor*, *Raja Slayer*, and *Samrat of the Skies* with slide-in toast popups.
+- **Performance Rank Grades (`S`, `A`, `B`, `C`)** on Level Complete, Game Over, and Victory screens.
+- **Instant Uttarayan Postcard Export:** **Save Victory Card** renders and downloads a crisp `1200×630` PNG postcard (`canvas.toDataURL`) featuring Score, Rank Grade, Bosses Defeated, and a *"Kai Po Che!"* stamp.
+- **Accessibility & Judge Telemetry (Settings ⚙):** **Colorblind String Mode** (high-contrast cyan/yellow), **Reduced Screen Shake**, and **Physics Telemetry Overlay**.
+- **8 Rotating Cultural Lore Facts** on Title & Game Over screens (Pols, Undhiyu, Firki, Manjha, Tukkals, Makar Sankranti, Sabarmati Riverfront, and "Kai Po Che!").
 
 ---
 
@@ -73,20 +73,22 @@ Strictly respects the global Mute toggle (`M`) and unlocks cleanly on first clic
 
 ```mermaid
 flowchart TD
-    Main["src/main.ts (Entry & RAF Loop)"] --> Game["src/engine/Game.ts (State Machine, Campaign & Endless)"]
+    Main["src/main.ts (Entry & RAF Loop)"] --> Game["src/engine/Game.ts (5 Modes, 10-Level Campaign, Events & Achievements)"]
 
-    Game --> Physics["src/engine/Physics.ts (Wind, Catenary, Verlet, Pench Math)"]
-    Game --> Entities["src/entities/Kite.ts (Patang, Fighter, Tukkal, Raja, PowerUps, Birds)"]
-    Game --> Particles["src/entities/ParticleSystem.ts (Sparks, Confetti, Fireworks, Lanterns)"]
-    Game --> Audio["src/audio/SoundManager.ts (Dhol Pulse, War-Horn, Voices & SFX)"]
-    Game --> Renderer["src/ui/Renderer.ts (5-Stage Sky, Rooftops, Kites & Warning Border)"]
-    Game --> HUD["src/ui/HUD.ts (Mode Selector, Goal HUD, Tutorial & Overlays)"]
+    Game --> Catalog["src/data/Catalog.ts (Modes, Levels, Bosses, Bazaar & Storage)"]
+    Game --> Physics["src/engine/Physics.ts (Wind, Catenary, Verlet & Pench Math)"]
+    Game --> Entities["src/entities/Kite.ts (Kites, 4 Royal Bosses, PowerUps, Thermals, Birds)"]
+    Game --> Particles["src/entities/ParticleSystem.ts (Sparks, Confetti, Fireworks, Sparklers)"]
+    Game --> Audio["src/audio/SoundManager.ts (Dhol Groove, War-Horn, Voices & Cheer)"]
+    Game --> Renderer["src/ui/Renderer.ts (6-Stage Sky, Mandalas, Crowd & Telemetry)"]
+    Game --> HUD["src/ui/HUD.ts (Mode Bar, Bazaar, Settings, Toasts & Overlays)"]
+    HUD --> Postcard["src/ui/PostcardExporter.ts (1200x630 PNG Postcard Download)"]
 
     Entities --> Physics
     Particles --> Physics
     Renderer --> Entities
     Renderer --> Particles
-    Game --> Storage["localStorage (High Score, Tutorial, Mute & Dhol)"]
+    Game --> Storage["localStorage (High Score, Loadout, Settings, Achievements, Audio)"]
 ```
 
 ---
@@ -95,72 +97,49 @@ flowchart TD
 
 ```text
 KaiPoChe/
-├── index.html                  # Responsive viewport shell, overlays & inline SVG favicon
+├── index.html                  # Viewport shell, modal mounts & SVG favicon
 ├── package.json                # Vite + TypeScript scripts
-├── tsconfig.json               # Strict ES2022 TypeScript configuration
-├── vite.config.ts              # Static build config (relative base)
+├── tsconfig.json               # Strict ES2022 TypeScript config
+├── vite.config.ts              # Static bundle config
 ├── LICENSE                     # MIT License
-├── README.md                   # Documentation & architecture diagram
-├── screenshots/                # Gameplay captures for showcase
-│   ├── title.png
-│   ├── gameplay.png
-│   └── night-mode.png
+├── README.md                   # Competition documentation
 └── src/
-    ├── main.ts                 # Bootstrap & requestAnimationFrame loop
-    ├── style.css               # Responsive festival UI, mode selector, modals & touch button
+    ├── main.ts                 # Entry point & RAF loop
+    ├── style.css               # Responsive sunset UI, top mode bar, modals & toasts
     ├── vite-env.d.ts           # Vite client ambient types
+    ├── data/
+    │   └── Catalog.ts          # 5 modes, 10 levels, 4 bosses, Bazaar, settings, achievements
     ├── engine/
-    │   ├── Game.ts             # MENU / PLAYING / PAUSED / GAMEOVER / VICTORY coordinator
-    │   └── Physics.ts          # Wind field, catenary curve, Verlet tails & Pench math
+    │   ├── Game.ts             # Simulation coordinator & all mode/event state machines
+    │   └── Physics.ts          # Wind vectors, catenary curve, Verlet tails & Pench math
     ├── entities/
-    │   ├── Kite.ts             # Patang, Fighter, Golden Tukkal, Raja Patang, Birds & PowerUps
-    │   └── ParticleSystem.ts   # Sparks, shockwaves, confetti, fireworks, banners & Tukkals
+    │   ├── Kite.ts             # Patang, Fighter, Tukkal, 4 Royal Bosses, P2, PowerUps, Thermals
+    │   └── ParticleSystem.ts   # Sparks, shockwaves, confetti, fireworks, sparklers, lanterns
     ├── audio/
-    │   └── SoundManager.ts     # Web Audio procedural synthesizer & SpeechSynthesis cues
+    │   └── SoundManager.ts     # Web Audio procedural synth & SpeechSynthesis boss voices
     └── ui/
-        ├── Renderer.ts         # 5-stage Ahmedabad sky, rooftops, flyers, kites & power-ups
-        └── HUD.ts              # HUD goals, compass, tension bar, tutorial, 8 lore facts & modals
+        ├── Renderer.ts         # 6-stage sky, mandalas, crowd, updrafts, telemetry & effects
+        ├── HUD.ts              # Mode bar, Bazaar, Settings, tutorial, rank badges & toasts
+        └── PostcardExporter.ts # Offscreen canvas PNG victory postcard generator
 ```
 
 ---
 
-## Screenshots
+## Local Setup & Deployment
 
-| Title Screen & Mode Selector | Active *Pench* Duel | Night Uttarayan (*Tukkals*) |
-| :---: | :---: | :---: |
-| ![Title Screen](screenshots/title.png) | ![Gameplay Duel](screenshots/gameplay.png) | ![Night Mode](screenshots/night-mode.png) |
-
----
-
-## Local Installation & Setup
-
-### Prerequisites
-- **Node.js 18+** and **npm**
-
-### Run Locally
 ```bash
 npm install
 npm run dev
 ```
-Open the local URL printed by Vite (defaults to `http://localhost:5173`).
 
-### Type Check & Production Build
+Verify types and build for Vercel / Netlify (`dist/` output):
 ```bash
 npm run typecheck && npm run build
 npm run preview
 ```
 
-### Deployment (Vercel / Netlify)
-- **Build Command:** `npm run build`
-- **Output Directory:** `dist`
-- Zero environment variables or external asset hosting required.
-
 ---
 
-## Credits
+## Credits & License
 
-Inspired by the artistry, heritage, and rooftop camaraderie of **Uttarayan (Makar Sankranti)** in Ahmedabad, Gujarat. Built procedurally with TypeScript, HTML5 Canvas, Web Audio API, and Web Speech API.
-
-## License
-
-Released under the [MIT License](LICENSE).
+Inspired by the vibrant rooftop spirit of **Uttarayan (Makar Sankranti)** in Ahmedabad, Gujarat. Built procedurally with TypeScript, HTML5 Canvas, Web Audio API, and Web Speech API. Released under the [MIT License](LICENSE).

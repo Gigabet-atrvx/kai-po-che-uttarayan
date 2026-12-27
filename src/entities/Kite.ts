@@ -14,7 +14,18 @@ import {
   updateVerletTail,
 } from '../engine/Physics.ts';
 
-export type KiteKind = 'player' | 'drifter' | 'cutter' | 'boss' | 'raja';
+import type { KiteShapeId } from '../data/Catalog.ts';
+
+export type KiteKind =
+  | 'player'
+  | 'player2'
+  | 'drifter'
+  | 'cutter'
+  | 'boss'
+  | 'yuvraj'
+  | 'rani'
+  | 'raja'
+  | 'samrat';
 
 export type KiteState = 'active' | 'cut';
 
@@ -115,6 +126,42 @@ const BOSS_PALETTE: KitePalette = {
   glow: '#fde047',
 };
 
+const PLAYER2_PALETTE: KitePalette = {
+  name: 'Agnichakra',
+  primary: '#d9480f',   // Fiery saffron-vermilion
+  secondary: '#fde047', // Sunburst gold
+  accent: '#1e1b4b',    // Deep indigo crest
+  trim: '#fff7ed',      // Ivory border
+  tailA: '#f97316',
+  tailB: '#fde047',
+  outline: '#fff7ed',
+  glow: '#fb923c',
+};
+
+const YUVRAJ_PALETTE: KitePalette = {
+  name: 'Yuvraj Patang',
+  primary: '#1d4ed8',   // Royal blue
+  secondary: '#cbd5e1', // Burnished silver
+  accent: '#38bdf8',    // Sky sapphire
+  trim: '#f8fafc',      // Silver foil rim
+  tailA: '#3b82f6',
+  tailB: '#e2e8f0',
+  outline: '#e2e8f0',
+  glow: '#60a5fa',
+};
+
+const RANI_PALETTE: KitePalette = {
+  name: 'Rani Patang',
+  primary: '#be123c',   // Crimson-magenta
+  secondary: '#f59e0b', // Royal gold
+  accent: '#ec4899',    // Rose jewel
+  trim: '#fef08a',      // Gold border
+  tailA: '#ec4899',
+  tailB: '#fde047',
+  outline: '#fef08a',
+  glow: '#f472b6',
+};
+
 const RAJA_PALETTE: KitePalette = {
   name: 'Raja Patang',
   primary: '#991b1b',   // Imperial crimson
@@ -123,6 +170,18 @@ const RAJA_PALETTE: KitePalette = {
   trim: '#fef08a',      // Gold foil rim
   tailA: '#fbbf24',
   tailB: '#dc2626',
+  outline: '#fef08a',
+  glow: '#f59e0b',
+};
+
+const SAMRAT_PALETTE: KitePalette = {
+  name: 'Samrat Patang',
+  primary: '#11101d',   // Obsidian lacquer
+  secondary: '#f59e0b', // Molten gold
+  accent: '#dc2626',    // Fiery ruby core
+  trim: '#fef08a',      // Emperor gold foil
+  tailA: '#fbbf24',
+  tailB: '#ef4444',
   outline: '#fef08a',
   glow: '#f59e0b',
 };
@@ -155,10 +214,13 @@ export class Kite {
   public anchorRecoilStub: VerletNode[] = [];
   public anchorRecoilSegLen = 10;
 
-  /** Primary Verlet ribbon tail (and secondary forked tail for Boss). */
+  /** Primary, center & secondary Verlet ribbon tails (triple ribbons on Royal Bosses). */
   public tailNodes: VerletNode[] = [];
+  public tailNodesMid: VerletNode[] = [];
   public tailNodesRight: VerletNode[] = [];
   public readonly tailSegLen: number;
+  public readonly shape: KiteShapeId;
+  public bossAbilityTimer = 6.5;
 
   /** Gameplay tension [0..100]. Reaching 100 on player snaps the string. */
   public tension = 0;
@@ -203,7 +265,7 @@ export class Kite {
     anchor: Vec2,
     waveLevel = 1,
     paletteIndex = 0,
-    options?: { hp?: number; isMiniBoss?: boolean }
+    options?: { hp?: number; isMiniBoss?: boolean; shape?: KiteShapeId }
   ) {
     this.id = nextKiteId++;
     this.kind = kind;
@@ -212,6 +274,7 @@ export class Kite {
     this.phase = Math.random() * Math.PI * 2;
     this.demoSeed = Math.random() * 100;
     this.isMiniBoss = Boolean(options?.isMiniBoss);
+    this.shape = options?.shape ?? 'classic';
 
     if (kind === 'player') {
       this.palette = PLAYER_PALETTE;
@@ -221,16 +284,55 @@ export class Kite {
       this.tailSegLen = 8.5;
       this.hp = 1;
       this.maxHp = 1;
+    } else if (kind === 'player2') {
+      this.palette = PLAYER2_PALETTE;
+      this.size = 33;
+      this.strengthBonus = 10;
+      this.pointValue = 0;
+      this.tailSegLen = 8.5;
+      this.hp = 1;
+      this.maxHp = 1;
+    } else if (kind === 'samrat') {
+      this.palette = SAMRAT_PALETTE;
+      this.size = 62;
+      this.strengthBonus = 30 + Math.min(18, waveLevel * 1.4);
+      this.pointValue = 1500;
+      this.tailSegLen = 12.2;
+      this.spawnProtection = 2.6;
+      const samratHp = options?.hp ?? 4;
+      this.hp = samratHp;
+      this.maxHp = samratHp;
+      this.bossAbilityTimer = 6.2;
     } else if (kind === 'raja') {
       this.palette = RAJA_PALETTE;
       this.size = 54;
-      this.strengthBonus = 26 + Math.min(20, waveLevel * 2);
-      this.pointValue = 750;
+      this.strengthBonus = 26 + Math.min(16, waveLevel * 1.6);
+      this.pointValue = 850;
       this.tailSegLen = 11.5;
       this.spawnProtection = 2.4;
-      const royalHp = options?.hp ?? 2;
+      const royalHp = options?.hp ?? 3;
       this.hp = royalHp;
       this.maxHp = royalHp;
+    } else if (kind === 'rani') {
+      this.palette = RANI_PALETTE;
+      this.size = 49;
+      this.strengthBonus = 23 + Math.min(14, waveLevel * 1.5);
+      this.pointValue = 650;
+      this.tailSegLen = 11.0;
+      this.spawnProtection = 2.2;
+      const raniHp = options?.hp ?? 2;
+      this.hp = raniHp;
+      this.maxHp = raniHp;
+    } else if (kind === 'yuvraj') {
+      this.palette = YUVRAJ_PALETTE;
+      this.size = 46;
+      this.strengthBonus = 20 + Math.min(12, waveLevel * 1.5);
+      this.pointValue = 500;
+      this.tailSegLen = 10.5;
+      this.spawnProtection = 2.1;
+      const yuvrajHp = options?.hp ?? 2;
+      this.hp = yuvrajHp;
+      this.maxHp = yuvrajHp;
     } else if (kind === 'boss') {
       this.palette = BOSS_PALETTE;
       this.size = this.isMiniBoss ? 49 : 44;
@@ -267,10 +369,14 @@ export class Kite {
       y: (Math.random() - 0.5) * 90,
     };
 
-    const tailCount = kind === 'raja' ? 16 : kind === 'boss' ? 14 : 10;
+    const isRoyalBoss = kind === 'yuvraj' || kind === 'rani' || kind === 'raja' || kind === 'samrat';
+    const tailCount = kind === 'samrat' ? 18 : kind === 'raja' ? 16 : isRoyalBoss || kind === 'boss' ? 14 : 10;
     this.initTail(this.tailNodes, tailCount, this.tailSegLen);
-    if (kind === 'boss' || kind === 'raja') {
+    if (isRoyalBoss || kind === 'boss') {
       this.initTail(this.tailNodesRight, tailCount, this.tailSegLen);
+    }
+    if (isRoyalBoss) {
+      this.initTail(this.tailNodesMid, tailCount + 2, this.tailSegLen);
     }
   }
 
@@ -432,7 +538,14 @@ export class Kite {
     targetX: number,
     targetY: number,
     wantKheench: boolean,
-    buffs?: { unbreakable?: boolean; speedBoost?: number }
+    buffs?: {
+      unbreakable?: boolean;
+      speedBoost?: number;
+      turnMult?: number;
+      windResist?: number;
+      tensionRateMult?: number;
+      thermalLift?: number;
+    }
   ): { snappedFromTension: boolean } {
     this.clashHeat = Math.max(0, this.clashHeat - dt * 4.5);
     this.spawnProtection = Math.max(0, this.spawnProtection - dt);
@@ -460,7 +573,10 @@ export class Kite {
       const tailRoot = this.getTailRoot();
       updateVerletTail(this.tailNodes, tailRoot.x, tailRoot.y, this.tailSegLen, wind.vector, this.vel, dt, time, this.phase, true);
       if (this.tailNodesRight.length > 0) {
-        updateVerletTail(this.tailNodesRight, tailRoot.x + 4, tailRoot.y, this.tailSegLen, wind.vector, this.vel, dt, time, this.phase + 1.4, true);
+        updateVerletTail(this.tailNodesRight, tailRoot.x + 6, tailRoot.y, this.tailSegLen, wind.vector, this.vel, dt, time, this.phase + 1.4, true);
+      }
+      if (this.tailNodesMid.length > 0) {
+        updateVerletTail(this.tailNodesMid, tailRoot.x - 6, tailRoot.y, this.tailSegLen, wind.vector, this.vel, dt, time, this.phase + 2.8, true);
       }
       if (this.severedStub.length > 0) {
         const knot = this.getStringKnot();
@@ -493,20 +609,20 @@ export class Kite {
     }
 
     // Update Tension Meter (Golden Firki keeps player tension frozen at 0% & unbreakable!)
-    const isUnbreakable = Boolean(buffs?.unbreakable && this.kind === 'player');
+    const isHuman = this.kind === 'player' || this.kind === 'player2';
+    const isUnbreakable = Boolean(buffs?.unbreakable && isHuman);
     if (isUnbreakable) {
       this.tension = 0;
     } else if (this.isKheench) {
       // Climbing rate accelerates slightly above 75% to create suspense.
-      const baseRate = this.kind === 'player' ? 30 : this.kind === 'boss' ? 18 : 23;
+      const baseRate = isHuman ? 30 * (buffs?.tensionRateMult ?? 1) : this.kind === 'boss' ? 18 : 22;
       const overheatBonus = this.tension > 75 ? (this.tension - 75) * 0.45 : 0;
-      // Pulling hard into strong wind builds extra tension.
       const windPush =
         ((wind.vector.x * (targetX - this.pos.x) + wind.vector.y * (targetY - this.pos.y)) < 0 ? 1.12 : 0.94);
       this.tension = Math.min(100, this.tension + (baseRate + overheatBonus) * windPush * dt);
 
       if (this.tension >= 100) {
-        if (this.kind === 'player') {
+        if (isHuman) {
           snappedFromTension = true;
         } else {
           // AI kites panic-release before snapping themselves.
@@ -518,7 +634,7 @@ export class Kite {
       }
     } else {
       // Dheel cools down faster when drifting with the wind!
-      const coolBase = this.kind === 'player' ? 40 : 30;
+      const coolBase = isHuman ? 40 : 30;
       const alignDot = this.vel.x * wind.vector.x + this.vel.y * wind.vector.y;
       const downwindBonus = alignDot > 150 ? 1.25 : 1.0;
       this.tension = Math.max(0, this.tension - coolBase * downwindBonus * dt);
@@ -532,24 +648,31 @@ export class Kite {
     const isStunned = this.stunTimer > 0;
     const speedMult = buffs?.speedBoost ?? 1;
     const baseMaxSpeed =
-      (this.kind === 'player'
+      (isHuman
         ? (this.isKheench ? 455 : 295)
-        : this.kind === 'raja'
-          ? (this.isKheench ? 368 : 228)
-          : this.kind === 'boss'
-            ? (this.isKheench ? 350 : 215)
-            : this.kind === 'cutter'
-              ? (this.isKheench ? 320 : 195)
-              : (this.isKheench ? 265 : 175)) * speedMult;
+        : this.kind === 'samrat'
+          ? (this.isKheench ? 395 : 242)
+          : this.kind === 'raja'
+            ? (this.isKheench ? 372 : 230)
+            : this.kind === 'yuvraj'
+              ? (this.isKheench ? 390 : 246)
+              : this.kind === 'rani'
+                ? (this.isKheench ? 364 : 228)
+                : this.kind === 'boss'
+                  ? (this.isKheench ? 350 : 215)
+                  : this.kind === 'cutter'
+                    ? (this.isKheench ? 320 : 195)
+                    : (this.isKheench ? 265 : 175)) * speedMult;
 
     const desiredSpeed = Math.min(baseMaxSpeed, dist * (this.isKheench ? 6.2 : 4.2));
     let desiredVx = dist > 1 ? (dx / dist) * desiredSpeed : 0;
     let desiredVy = dist > 1 ? (dy / dist) * desiredSpeed : 0;
 
-    // Wind exerts stronger drift during Dheel, subtler force during Kheench.
-    const windInfluence = isStunned ? 0.95 : this.isKheench ? 0.24 : 0.62;
+    // Wind exerts stronger drift during Dheel, subtler force during Kheench (modulated by Gedi stability!).
+    const windResist = buffs?.windResist ?? 1;
+    const windInfluence = (isStunned ? 0.95 : this.isKheench ? 0.24 : 0.62) * windResist;
     desiredVx += wind.vector.x * windInfluence;
-    desiredVy += wind.vector.y * windInfluence;
+    desiredVy += wind.vector.y * windInfluence - (buffs?.thermalLift ?? 0);
 
     if (isStunned) {
       // Wobble gently during bird stun.
@@ -557,8 +680,8 @@ export class Kite {
       desiredVy = Math.cos(time * 15 + this.phase) * 65 + 45;
     }
 
-    // Responsiveness & damping
-    const accelRate = isStunned ? 3.5 : this.isKheench ? 11.5 : 6.4;
+    // Responsiveness & damping (boosted by Chand Tara shape or Firki Holder Assist!)
+    const accelRate = (isStunned ? 3.5 : this.isKheench ? 11.5 : 6.4) * (buffs?.turnMult ?? 1);
     const blend = 1 - Math.exp(-dt * accelRate);
     this.vel.x = lerp(this.vel.x, desiredVx, blend);
     this.vel.y = lerp(this.vel.y, desiredVy, blend);
@@ -629,14 +752,30 @@ export class Kite {
       const sin = Math.sin(this.angle);
       updateVerletTail(
         this.tailNodesRight,
-        tailRoot.x + cos * 8,
-        tailRoot.y + sin * 8,
+        tailRoot.x + cos * 10,
+        tailRoot.y + sin * 10,
         this.tailSegLen,
         wind.vector,
         this.vel,
         dt,
         time,
         this.phase + 1.5,
+        false
+      );
+    }
+    if (this.tailNodesMid.length > 0) {
+      const cos = Math.cos(this.angle);
+      const sin = Math.sin(this.angle);
+      updateVerletTail(
+        this.tailNodesMid,
+        tailRoot.x - cos * 10,
+        tailRoot.y - sin * 10,
+        this.tailSegLen,
+        wind.vector,
+        this.vel,
+        dt,
+        time,
+        this.phase + 2.8,
         false
       );
     }
@@ -705,10 +844,26 @@ export class Kite {
       };
     }
 
-    // Fighter, Golden Tukkal & Raja Patang AI: orbit -> stalk -> windup telegraph -> Kheench strike -> retreat.
-    const isRoyal = this.kind === 'boss' || this.kind === 'raja';
-    const aggressionMult = this.kind === 'raja' ? 1.38 : this.kind === 'boss' ? 1.28 : clamp(0.88 + waveLevel * 0.06, 0.88, 1.32);
-    const maxTensionBeforeCool = this.kind === 'raja' ? 82 : this.kind === 'boss' ? 78 : 70;
+    // Fighter, Golden Tukkal & all 4 Royal Bosses AI
+    const isRoyal =
+      this.kind === 'boss' ||
+      this.kind === 'yuvraj' ||
+      this.kind === 'rani' ||
+      this.kind === 'raja' ||
+      this.kind === 'samrat';
+    const aggressionMult =
+      this.kind === 'samrat'
+        ? 1.46
+        : this.kind === 'raja'
+          ? 1.38
+          : this.kind === 'yuvraj'
+            ? 1.34
+            : this.kind === 'rani'
+              ? 1.3
+              : this.kind === 'boss'
+                ? 1.28
+                : clamp(0.88 + waveLevel * 0.06, 0.88, 1.32);
+    const maxTensionBeforeCool = this.kind === 'samrat' ? 84 : this.kind === 'raja' ? 82 : 76;
 
     if (this.tension > maxTensionBeforeCool) {
       this.aiPhase = 'retreat';
@@ -918,5 +1073,82 @@ export class PowerUp {
     if (!this.active) return false;
     const d = Math.hypot(pos.x - this.x, pos.y - this.y);
     return d < this.radius + hitRadius + 14;
+  }
+}
+
+/** Shimmering vertical thermal updraft boosting upward lift for kites flying inside it. */
+export class ThermalUpdraft {
+  public x: number;
+  public readonly halfWidth: number;
+  public life = 0;
+  public readonly maxLife: number;
+  public readonly phase: number;
+  public active = true;
+
+  constructor(width: number) {
+    this.x = 120 + Math.random() * Math.max(120, width - 240);
+    this.halfWidth = 48 + Math.random() * 24;
+    this.maxLife = 9.5 + Math.random() * 3.5;
+    this.phase = Math.random() * Math.PI * 2;
+  }
+
+  public update(dt: number, wind: WindState, width: number): void {
+    this.life += dt;
+    this.x += wind.vector.x * 0.14 * dt;
+    if (this.x < 80 || this.x > width - 80 || this.life >= this.maxLife) {
+      this.active = false;
+    }
+  }
+
+  public getLiftAt(pos: Vec2): number {
+    const dx = Math.abs(pos.x - this.x);
+    if (dx > this.halfWidth) return 0;
+    const falloff = 1 - dx / this.halfWidth;
+    const fadeIn = Math.min(1, this.life / 0.8);
+    const fadeOut = Math.min(1, (this.maxLife - this.life) / 0.8);
+    return 185 * falloff * fadeIn * fadeOut;
+  }
+}
+
+export type MiniEventPickupType = 'loot' | 'snack';
+
+/** Floating bonus pickup spawned by Agaasi Mini-Events (Kite Loot & Undhiyu/Jalebi Drop). */
+export class MiniEventPickup {
+  public readonly type: MiniEventPickupType;
+  public x: number;
+  public y: number;
+  public readonly radius = 24;
+  public age = 0;
+  public readonly phase: number;
+  private readonly dirX: number;
+  private readonly baseY: number;
+  public active = true;
+
+  constructor(type: MiniEventPickupType, width: number, rooftopY: number) {
+    this.type = type;
+    const fromLeft = Math.random() < 0.5;
+    this.dirX = fromLeft ? 1 : -1;
+    this.x = fromLeft ? -45 : width + 45;
+    this.baseY = 120 + Math.random() * Math.max(120, rooftopY - 260);
+    this.y = this.baseY;
+    this.phase = Math.random() * Math.PI * 2;
+  }
+
+  public update(dt: number, width: number, rooftopY: number, wind: WindState): void {
+    this.age += dt;
+    this.x += (this.dirX * 68 + wind.vector.x * 0.25) * dt;
+    this.y = clamp(
+      this.baseY + Math.sin(this.age * 2.6 + this.phase) * 32,
+      92,
+      Math.max(140, rooftopY - 140)
+    );
+    if (this.x < -110 || this.x > width + 110 || this.age > 16) {
+      this.active = false;
+    }
+  }
+
+  public checkCollect(pos: Vec2, hitRadius: number): boolean {
+    if (!this.active) return false;
+    return Math.hypot(pos.x - this.x, pos.y - this.y) < this.radius + hitRadius + 16;
   }
 }

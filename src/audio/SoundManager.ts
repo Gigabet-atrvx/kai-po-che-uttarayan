@@ -10,6 +10,8 @@
  *  - Level-complete cadence, firework pops, power-up chimes, bird flutter & UI clicks
  */
 
+import type { RoyalBossKind } from '../data/Catalog.ts';
+
 const MUTE_STORAGE_KEY = 'kaipoche_muted_v1';
 const DHOL_STORAGE_KEY = 'kaipoche_dhol_v1';
 
@@ -251,7 +253,8 @@ export class SoundManager {
     isPlaying: boolean,
     isKheench: boolean,
     tensionRatio: number,
-    streak = 0
+    streak = 0,
+    dholFever = false
   ): void {
     if (!this.ctx || !this.windGain || !this.windFilter || !this.tensionGain || !this.tensionOsc) {
       return;
@@ -278,14 +281,14 @@ export class SoundManager {
       this.tensionCreakCooldown = 0.26 - tensionRatio * 0.14;
     }
 
-    // Subtle festive rhythmic Indian Dhol groove that speeds up gently on high streaks!
+    // Subtle festive rhythmic Indian Dhol groove (accelerates on streaks & Dhol Fever mini-event!).
     if (isPlaying && this.dholEnabled && !this.muted && this.ctx.state === 'running') {
-      const bpm = Math.min(144, 110 + Math.max(0, streak - 1) * 6);
-      const stepDuration = 60 / bpm / 2; // Eighth-note pulse
+      const bpm = Math.min(168, 110 + Math.max(0, streak - 1) * 6 + (dholFever ? 28 : 0));
+      const stepDuration = 60 / bpm / 2;
       this.dholStepTimer -= dt;
       if (this.dholStepTimer <= 0) {
         this.dholStepTimer += stepDuration;
-        this.triggerDholPulseStep(this.dholStepIndex, streak);
+        this.triggerDholPulseStep(this.dholStepIndex, dholFever ? Math.max(streak, 4) : streak);
         this.dholStepIndex = (this.dholStepIndex + 1) % 8;
       }
     } else {
@@ -412,44 +415,46 @@ export class SoundManager {
   }
 
   /**
-   * Dramatic Raja Patang entrance: ominous deep war-horn drone, rolling dhol hits,
-   * and a deep voice announcement ("Warning! Raja Patang approaches!").
+   * Dramatic Royal Boss entrance: deep war-horn fifth drone, booming dhol roll,
+   * and unique voice announcement per boss (strictly respecting Mute).
    */
-  public playBossEntrance(speakWarning = true): void {
+  public playBossEntrance(bossOrSpeak?: RoyalBossKind | boolean, customVoiceLine?: string): void {
     if (this.muted) return;
+    const isSamrat = bossOrSpeak === 'samrat';
     if (this.ctx && this.masterGain) {
       const now = this.ctx.currentTime;
 
-      // 1. Deep ominous brass war-horn fifth drone (D2 + A2)
-      [73.42, 110.0].forEach((freq, idx) => {
+      // 1. Deep ominous brass war-horn fifth drone
+      const freqs = isSamrat ? [65.41, 98.0, 130.81] : [73.42, 110.0];
+      freqs.forEach((freq, idx) => {
         const osc = this.ctx!.createOscillator();
         osc.type = idx === 0 ? 'sawtooth' : 'triangle';
         osc.frequency.setValueAtTime(freq * 0.94, now);
-        osc.frequency.linearRampToValueAtTime(freq, now + 0.22);
-        osc.frequency.setValueAtTime(freq, now + 1.05);
-        osc.frequency.exponentialRampToValueAtTime(freq * 0.88, now + 1.55);
+        osc.frequency.linearRampToValueAtTime(freq, now + 0.24);
+        osc.frequency.setValueAtTime(freq, now + (isSamrat ? 1.45 : 1.05));
+        osc.frequency.exponentialRampToValueAtTime(freq * 0.86, now + (isSamrat ? 2.0 : 1.55));
 
         const lp = this.ctx!.createBiquadFilter();
         lp.type = 'lowpass';
-        lp.frequency.setValueAtTime(220, now);
-        lp.frequency.exponentialRampToValueAtTime(680, now + 0.38);
-        lp.frequency.exponentialRampToValueAtTime(240, now + 1.5);
+        lp.frequency.setValueAtTime(200, now);
+        lp.frequency.exponentialRampToValueAtTime(isSamrat ? 860 : 680, now + 0.42);
+        lp.frequency.exponentialRampToValueAtTime(220, now + (isSamrat ? 1.95 : 1.5));
         lp.Q.value = 3.2;
 
         const g = this.ctx!.createGain();
         g.gain.setValueAtTime(0.001, now);
-        g.gain.linearRampToValueAtTime(idx === 0 ? 0.16 : 0.11, now + 0.24);
-        g.gain.exponentialRampToValueAtTime(0.001, now + 1.58);
+        g.gain.linearRampToValueAtTime(idx === 0 ? (isSamrat ? 0.2 : 0.16) : 0.11, now + 0.24);
+        g.gain.exponentialRampToValueAtTime(0.001, now + (isSamrat ? 2.05 : 1.58));
 
         osc.connect(lp);
         lp.connect(g);
         g.connect(this.masterGain!);
         osc.start(now);
-        osc.stop(now + 1.62);
+        osc.stop(now + (isSamrat ? 2.1 : 1.62));
       });
 
       // 2. Booming war-dhol entrance roll
-      const hits = [0, 0.16, 0.31, 0.45, 0.66];
+      const hits = isSamrat ? [0, 0.14, 0.28, 0.42, 0.56, 0.78] : [0, 0.16, 0.31, 0.45, 0.66];
       hits.forEach((off, i) => {
         const t = now + off;
         const bass = this.ctx!.createOscillator();
@@ -458,7 +463,7 @@ export class SoundManager {
         bass.frequency.exponentialRampToValueAtTime(42, t + 0.28);
         const bg = this.ctx!.createGain();
         bg.gain.setValueAtTime(0.001, t);
-        bg.gain.linearRampToValueAtTime(i === hits.length - 1 ? 0.4 : 0.24, t + 0.008);
+        bg.gain.linearRampToValueAtTime(i === hits.length - 1 ? 0.42 : 0.24, t + 0.008);
         bg.gain.exponentialRampToValueAtTime(0.001, t + 0.31);
         bass.connect(bg);
         bg.connect(this.masterGain!);
@@ -467,7 +472,14 @@ export class SoundManager {
       });
     }
 
-    if (speakWarning) {
+    if (customVoiceLine) {
+      this.speakLine(customVoiceLine, {
+        pitch: isSamrat ? 0.56 : 0.62,
+        rate: isSamrat ? 0.8 : 0.86,
+        volume: 0.96,
+        deep: true,
+      });
+    } else if (bossOrSpeak === true) {
       this.speakLine('Warning! Raja Patang approaches!', {
         pitch: 0.62,
         rate: 0.84,
@@ -478,18 +490,86 @@ export class SoundManager {
   }
 
   /**
-   * Celebratory victory climax when Raja Patang is defeated:
-   * crowd-cheer synth swell, brass/dhol fanfare, and hyped "KAI PO CHE!" shout.
+   * Celebratory victory climax when ANY Royal Boss is defeated (extra-grand finale for Samrat!).
    */
-  public playRajaDefeatedVictory(): void {
+  public playRajaDefeatedVictory(isSamrat = false): void {
     if (this.muted) return;
     this.playComboFlourish(true);
+    if (isSamrat) {
+      window.setTimeout(() => {
+        if (!this.muted) {
+          this.playComboFlourish(true);
+          this.playFireworkPop();
+        }
+      }, 280);
+    }
     this.playCrowdCheer();
-    this.speakLine('KAI PO CHE!', {
+    this.speakLine(isSamrat ? 'KAI PO CHE! Emperor defeated!' : 'KAI PO CHE!', {
       pitch: 1.24,
       rate: 1.12,
       volume: 1.0,
       deep: false,
+    });
+  }
+
+  /** Crisp silver chime when executing a Perfect Dheel (75–90% release). */
+  public playPerfectDheel(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    [659.25, 987.77, 1318.5].forEach((freq, i) => {
+      const t = now + i * 0.04;
+      const osc = this.ctx!.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t);
+      const g = this.ctx!.createGain();
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.12, t + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.34);
+      osc.connect(g);
+      g.connect(this.masterGain!);
+      osc.start(t);
+      osc.stop(t + 0.36);
+    });
+  }
+
+  /** Rapid wooden firki spool spin whir when activating Partner Assist (Shift / E). */
+  public playFirkiAssist(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    for (let i = 0; i < 6; i++) {
+      const t = now + i * 0.042;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(420 + i * 85, t);
+      osc.frequency.exponentialRampToValueAtTime(280 + i * 65, t + 0.032);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.08, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.036);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t);
+      osc.stop(t + 0.04);
+    }
+    this.playPowerUp('firki');
+  }
+
+  /** Cheerful triple sparkle chime when an Achievement unlocks. */
+  public playAchievementUnlock(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    [523.25, 659.25, 783.99, 1046.5].forEach((freq, i) => {
+      const t = now + i * 0.065;
+      const osc = this.ctx!.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+      const g = this.ctx!.createGain();
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.12, t + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.44);
+      osc.connect(g);
+      g.connect(this.masterGain!);
+      osc.start(t);
+      osc.stop(t + 0.48);
     });
   }
 

@@ -7,7 +7,8 @@
  */
 
 import { type Vec2, type VerletNode, type WindState, clamp, lerp } from '../engine/Physics.ts';
-import type { BirdFlock, Kite, PowerUp } from '../entities/Kite.ts';
+import type { ManjhaId } from '../data/Catalog.ts';
+import type { BirdFlock, Kite, MiniEventPickup, PowerUp, ThermalUpdraft } from '../entities/Kite.ts';
 import type { ParticleSystem } from '../entities/ParticleSystem.ts';
 
 interface Cloud {
@@ -53,17 +54,27 @@ export interface RenderState {
   height: number;
   rooftopY: number;
   time: number;
-  /** Continuous time-of-day stage: 0 Morning, 1 Afternoon, 2 Sunset, 3 Night, 4 Crimson-Gold Finale. */
+  /** Continuous time-of-day stage: 0 Dawn, 1 Midday, 2 Afternoon, 3 Sunset, 4 Night, 5 Starry Finale. */
   dayProgress: number;
   bossWarningTimer: number;
   wind: WindState;
   player: Kite | null;
+  player2: Kite | null;
   rivals: Kite[];
   cutKites: Kite[];
   birds: BirdFlock[];
   powerUps: PowerUp[];
+  thermals: ThermalUpdraft[];
+  eventPickups: MiniEventPickup[];
   unbreakableActive: boolean;
   windBoostActive: boolean;
+  firkiAssistActive: boolean;
+  dholFeverActive: boolean;
+  playerManjha: ManjhaId;
+  colorblindStrings: boolean;
+  crowdCheerTimer: number;
+  crowdDuckTimer: number;
+  telemetryText: string[] | null;
   particles: ParticleSystem;
   shakeX: number;
   shakeY: number;
@@ -83,7 +94,7 @@ function mixRgb(a: [number, number, number], b: [number, number, number], t: num
   return `rgb(${r}, ${g}, ${bl})`;
 }
 
-/** Smoothly interpolates across 4 or 5 Time-of-Day RGB keyframes (Morning -> Afternoon -> Sunset -> Night -> Crimson-Gold Finale). */
+/** Smoothly interpolates across 5 Time-of-Day RGB keyframes mapped over [0..5]. */
 function mixTimeColor(
   keys: readonly [
     [number, number, number],
@@ -94,11 +105,12 @@ function mixTimeColor(
   ],
   dayProgress: number
 ): string {
-  const p = clamp(dayProgress, 0, 4);
-  if (p < 1) return mixRgb(keys[0], keys[1], p);
-  if (p < 2) return mixRgb(keys[1], keys[2], p - 1);
-  if (p < 3) return mixRgb(keys[2], keys[3], p - 2);
-  return mixRgb(keys[3], keys[4] ?? keys[3], p - 3);
+  // Normalize [0..5] across the 5 stops smoothly.
+  const scaled = clamp(dayProgress / 5, 0, 1) * 4;
+  if (scaled < 1) return mixRgb(keys[0], keys[1], scaled);
+  if (scaled < 2) return mixRgb(keys[1], keys[2], scaled - 1);
+  if (scaled < 3) return mixRgb(keys[2], keys[3], scaled - 2);
+  return mixRgb(keys[3], keys[4] ?? keys[3], scaled - 3);
 }
 
 function seededRand(seed: number): () => number {
@@ -308,22 +320,47 @@ export class Renderer {
 
     this.drawMidSkyline(ctx, state);
 
+    // Subtle backdrop wind streaks, thermal updrafts & rising evening lanterns
+    state.particles.drawBackdropEffects(ctx, state.wind);
+    for (const th of state.thermals) {
+      this.drawThermalUpdraft(ctx, th, state.rooftopY, state.time);
+    }
+
+    this.drawMidSkyline(ctx, state);
+
     // Cut kites drift gracefully behind/among active kites
     for (const cut of state.cutKites) {
       this.drawCutKite(ctx, cut);
     }
 
     // Active strings first so kites always read clearly above crossing lines
+    const isNightish = state.dayProgress > 2.8;
+    const isNeonThread = state.playerManjha === 'neon' && isNightish;
     for (const rival of state.rivals) {
-      this.drawString(ctx, rival, state.time, false, false, false);
+      this.drawString(ctx, rival, state.time, false, false, false, false, state.colorblindStrings);
+    }
+    if (state.player2 && state.player2.state === 'active') {
+      this.drawString(ctx, state.player2, state.time, false, false, false, false, state.colorblindStrings);
     }
     if (state.player && state.player.state === 'active') {
-      this.drawString(ctx, state.player, state.time, true, state.unbreakableActive, state.windBoostActive);
+      this.drawString(
+        ctx,
+        state.player,
+        state.time,
+        true,
+        state.unbreakableActive,
+        state.windBoostActive || state.firkiAssistActive,
+        isNeonThread,
+        state.colorblindStrings
+      );
     }
 
-    // Collectible drifting power-ups (Golden Firki & Wind Gust)
+    // Collectible drifting power-ups & Agaasi Mini-Event pickups
     for (const pu of state.powerUps) {
       this.drawPowerUp(ctx, pu, state.time);
+    }
+    for (const ep of state.eventPickups) {
+      this.drawMiniEventPickup(ctx, ep, state.time);
     }
 
     // Bird flocks flying across sky
@@ -341,9 +378,20 @@ export class Renderer {
       this.drawKite(ctx, rival, state.time, false, false);
     }
 
-    // Player kite drawn on top with crisp silhouette clarity
+    // Player 2 kite (2P Rooftop Duel)
+    if (state.player2 && state.player2.state === 'active') {
+      this.drawKite(ctx, state.player2, state.time, false, false);
+    }
+
+    // Player 1 kite drawn on top with crisp silhouette clarity
     if (state.player && state.player.state === 'active') {
-      this.drawKite(ctx, state.player, state.time, state.unbreakableActive, state.windBoostActive);
+      this.drawKite(
+        ctx,
+        state.player,
+        state.time,
+        state.unbreakableActive,
+        state.windBoostActive || state.firkiAssistActive
+      );
     }
 
     // Subtle cursor target reticle when playing with pointer
@@ -351,23 +399,39 @@ export class Renderer {
       this.drawReticle(ctx, state.pointerPos, state.player, state.time);
     }
 
-    // Foreground rooftops, marigold bunting, fairy lights & kite flyers
+    // Foreground rooftops, marigold bunting, fairy lights, animated cheering spectators & kite flyers
     this.drawForegroundRooftops(ctx, state);
+    this.drawRooftopCrowd(ctx, state);
     this.drawFlyers(ctx, state);
 
-    // Particles (sparks, confetti, feathers, "KAI PO CHE!" banners)
+    // Particles (sparks, confetti, feathers, fireworks, "KAI PO CHE!" banners)
     state.particles.drawForegroundEffects(ctx);
 
     ctx.restore();
+
+    // Subtle Dhol Fever golden edge pulse
+    if (state.dholFeverActive && state.isPlaying) {
+      ctx.save();
+      const pulse = 0.35 + 0.35 * Math.sin(state.time * 12);
+      ctx.strokeStyle = `rgba(253, 224, 71, ${pulse * 0.45})`;
+      ctx.lineWidth = 8;
+      ctx.strokeRect(0, 0, width, height);
+      ctx.restore();
+    }
 
     // Screen-edge diegetic tension vignette when player exceeds 80% warning threshold
     if (state.isPlaying && state.player && state.player.state === 'active' && state.player.tension > 80) {
       this.drawTensionVignette(ctx, width, height, state.player.tension, state.time);
     }
 
-    // Flashing crimson danger border when Raja Patang boss approaches!
+    // Flashing crimson danger border when a Royal Boss approaches!
     if (state.bossWarningTimer > 0) {
       this.drawBossWarningBorder(ctx, width, height, state.bossWarningTimer, state.time);
+    }
+
+    // Live Physics Telemetry Overlay (Sandbox mode & Judge Telemetry toggle)
+    if (state.telemetryText && state.telemetryText.length > 0) {
+      this.drawTelemetryOverlay(ctx, state.telemetryText, state.height);
     }
   }
 
@@ -476,8 +540,29 @@ export class Renderer {
     ctx.fillStyle = grad;
     ctx.fillRect(-20, -20, width + 40, height + 40);
 
-    // Twinkling stars sparkle brightly as sunset gives way to Night Uttarayan
-    const starVis = clamp((dayProgress - 1.85) / 0.95, 0, 0.95);
+    // Soft morning sunbeams drifting across Agaasi Dawn skies
+    const beamAlpha = clamp(1 - dayProgress / 1.4, 0, 1) * 0.14;
+    if (beamAlpha > 0.01) {
+      ctx.save();
+      for (let i = 0; i < 4; i++) {
+        const bx = width * (0.08 + i * 0.22);
+        const bg = ctx.createLinearGradient(bx, 0, bx + 180, height * 0.85);
+        bg.addColorStop(0, `rgba(255, 248, 214, ${beamAlpha})`);
+        bg.addColorStop(1, 'rgba(255, 248, 214, 0)');
+        ctx.fillStyle = bg;
+        ctx.beginPath();
+        ctx.moveTo(bx, 0);
+        ctx.lineTo(bx + 70, 0);
+        ctx.lineTo(bx + 260, height * 0.85);
+        ctx.lineTo(bx + 150, height * 0.85);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // Twinkling stars sparkle brightly as sunset gives way to Night Uttarayan & Samrat Finale
+    const starVis = clamp((dayProgress - 3.0) / 1.1, 0, 0.96);
     if (starVis > 0.02) {
       ctx.fillStyle = '#fffbeb';
       for (const s of this.stars) {
@@ -885,9 +970,210 @@ export class Renderer {
     for (const r of state.rivals) {
       this.drawSingleFlyer(ctx, r, false, state.time);
     }
+    // Animated silhouetted Agaasi spectators watching, cheering with sparklers, or ducking!
+    if (state.player2) {
+      this.drawSingleFlyer(ctx, state.player2, true, state.time);
+    }
     if (state.player) {
       this.drawSingleFlyer(ctx, state.player, true, state.time);
     }
+  }
+
+  private drawRooftopCrowd(ctx: CanvasRenderingContext2D, state: RenderState): void {
+    const { width, height, time, crowdCheerTimer, crowdDuckTimer, particles } = state;
+    const isCheering = crowdCheerTimer > 0;
+    const isDucking = !isCheering && crowdDuckTimer > 0;
+    const count = Math.max(10, Math.min(20, Math.floor(width / 72)));
+
+    ctx.save();
+    for (let i = 0; i < count; i++) {
+      const rx = ((i + 0.5) / count) * width;
+      // Avoid overlapping directly on central player flyer anchor
+      if (Math.abs(rx - width * 0.5) < 42) continue;
+      if (state.player2 && Math.abs(rx - state.player2.anchor.x) < 40) continue;
+
+      const roof = this.foregroundRoofs.find((r) => rx >= r.x && rx <= r.x + r.w);
+      const baseY = roof ? height - roof.h - 2 : state.rooftopY;
+      const bounce = isCheering ? Math.abs(Math.sin(time * 13 + i * 1.4)) * 7 : Math.sin(time * 2.2 + i) * 1.0;
+      const duckOffset = isDucking ? 8 : 0;
+
+      ctx.save();
+      ctx.translate(rx, baseY - bounce + duckOffset);
+      ctx.fillStyle = '#12081a';
+
+      // Tiny spectator body + head
+      ctx.beginPath();
+      ctx.roundRect(-3.8, -14, 7.6, 14, 3);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(0, -18, 3.6, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Cheering raised arms + waving sparklers on cuts!
+      if (isCheering) {
+        const wave = Math.sin(time * 18 + i) * 3.5;
+        ctx.strokeStyle = '#12081a';
+        ctx.lineWidth = 2.4;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-2, -12);
+        ctx.lineTo(-7, -23 + wave);
+        ctx.moveTo(2, -12);
+        ctx.lineTo(7, -23 - wave);
+        ctx.stroke();
+
+        if (i % 3 === 0) {
+          const sx = 7;
+          const sy = -23 - wave;
+          const sparkHalo = ctx.createRadialGradient(sx, sy, 0.5, sx, sy, 8);
+          sparkHalo.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
+          sparkHalo.addColorStop(0.5, 'rgba(253, 224, 71, 0.65)');
+          sparkHalo.addColorStop(1, 'rgba(251, 191, 36, 0)');
+          ctx.fillStyle = sparkHalo;
+          ctx.beginPath();
+          ctx.arc(sx, sy, 8, 0, Math.PI * 2);
+          ctx.fill();
+
+          if (Math.random() < 0.08) {
+            particles.emitSparkler(rx + sx, baseY - bounce + sy);
+          }
+        }
+      }
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  private drawThermalUpdraft(
+    ctx: CanvasRenderingContext2D,
+    th: ThermalUpdraft,
+    rooftopY: number,
+    time: number
+  ): void {
+    const fadeIn = Math.min(1, th.life / 0.8);
+    const fadeOut = Math.min(1, (th.maxLife - th.life) / 0.8);
+    const alpha = 0.24 * fadeIn * fadeOut;
+    if (alpha <= 0.01) return;
+
+    ctx.save();
+    const grad = ctx.createLinearGradient(th.x - th.halfWidth, 0, th.x + th.halfWidth, 0);
+    grad.addColorStop(0, 'rgba(224, 242, 254, 0)');
+    grad.addColorStop(0.5, `rgba(186, 230, 253, ${alpha})`);
+    grad.addColorStop(1, 'rgba(224, 242, 254, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(th.x - th.halfWidth, 48, th.halfWidth * 2, rooftopY - 48);
+
+    // Rising airy chevron ribbons
+    ctx.strokeStyle = `rgba(224, 242, 254, ${alpha * 2.2})`;
+    ctx.lineWidth = 2;
+    ctx.lineCap = 'round';
+    const span = rooftopY - 60;
+    for (let i = 0; i < 6; i++) {
+      const y = rooftopY - (((time * 120 + i * (span / 6) + th.phase * 30) % span));
+      ctx.beginPath();
+      ctx.moveTo(th.x - 16, y + 8);
+      ctx.lineTo(th.x, y - 4);
+      ctx.lineTo(th.x + 16, y + 8);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private drawMiniEventPickup(ctx: CanvasRenderingContext2D, ep: MiniEventPickup, time: number): void {
+    const pulse = 0.88 + 0.12 * Math.sin(time * 7 + ep.phase);
+    ctx.save();
+    ctx.translate(ep.x, ep.y);
+
+    if (ep.type === 'loot') {
+      // Glowing stray cut kite ready to be looted!
+      const aura = ctx.createRadialGradient(0, 0, 3, 0, 0, 36 * pulse);
+      aura.addColorStop(0, 'rgba(167, 243, 208, 0.9)');
+      aura.addColorStop(0.5, 'rgba(16, 185, 129, 0.35)');
+      aura.addColorStop(1, 'rgba(16, 185, 129, 0)');
+      ctx.fillStyle = aura;
+      ctx.beginPath();
+      ctx.arc(0, 0, 36 * pulse, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.rotate(Math.sin(time * 4 + ep.phase) * 0.25);
+      ctx.fillStyle = '#10b981';
+      ctx.strokeStyle = '#fef08a';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(0, -16);
+      ctx.lineTo(13, 0);
+      ctx.lineTo(0, 17);
+      ctx.lineTo(-13, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      // Festive golden Undhiyu & Jalebi coiled spiral plate!
+      const aura = ctx.createRadialGradient(0, 0, 3, 0, 0, 36 * pulse);
+      aura.addColorStop(0, 'rgba(255, 247, 214, 0.92)');
+      aura.addColorStop(0.5, 'rgba(249, 115, 22, 0.42)');
+      aura.addColorStop(1, 'rgba(249, 115, 22, 0)');
+      ctx.fillStyle = aura;
+      ctx.beginPath();
+      ctx.arc(0, 0, 36 * pulse, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#fef3c7';
+      ctx.strokeStyle = '#f59e0b';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, 15, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Golden jalebi spiral inside festive plate
+      ctx.strokeStyle = '#ea580c';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      for (let t = 0; t < Math.PI * 4.5; t += 0.28) {
+        const rr = t * 0.72;
+        const px = Math.cos(t) * rr;
+        const py = Math.sin(t) * rr;
+        if (t === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private drawTelemetryOverlay(
+    ctx: CanvasRenderingContext2D,
+    lines: string[],
+    height: number
+  ): void {
+    const padX = 12;
+    const padY = 10;
+    const lineH = 17;
+    const boxW = 248;
+    const boxH = padY * 2 + lines.length * lineH;
+    const bx = 16;
+    const by = Math.max(108, height - boxH - 118);
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(12, 8, 22, 0.76)';
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.48)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.roundRect(bx, by, boxW, boxH, 12);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.font = '600 11.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.fillStyle = '#bae6fd';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    lines.forEach((line, i) => {
+      if (i === 0) ctx.fillStyle = '#fde047';
+      else ctx.fillStyle = '#e0f2fe';
+      ctx.fillText(line, bx + padX, by + padY + i * lineH);
+    });
+    ctx.restore();
   }
 
   private drawSingleFlyer(ctx: CanvasRenderingContext2D, kite: Kite, isPlayer: boolean, time: number): void {
@@ -951,7 +1237,9 @@ export class Renderer {
     time: number,
     isPlayer: boolean,
     unbreakableActive: boolean,
-    windBoostActive: boolean
+    windBoostActive: boolean,
+    neonNightActive: boolean,
+    colorblindMode: boolean
   ): void {
     const pts = kite.stringPoints;
     if (pts.length < 2) return;
@@ -974,9 +1262,24 @@ export class Renderer {
 
     const tensionNorm = kite.tension / 100;
 
+    if (colorblindMode && (isPlayer || kite.kind === 'player2' || !isPlayer)) {
+      const strokeMain = isPlayer ? '#00f5ff' : '#ffe600';
+      const glow = isPlayer ? 'rgba(0, 245, 255, 0.52)' : 'rgba(255, 230, 0, 0.45)';
+      buildPath();
+      ctx.strokeStyle = tensionNorm > 0.8 && isPlayer ? '#ff2e4c' : glow;
+      ctx.lineWidth = kite.isKheench || unbreakableActive ? 7.5 : 4.2;
+      ctx.stroke();
+
+      buildPath();
+      ctx.strokeStyle = tensionNorm > 0.8 && isPlayer ? '#ffffff' : strokeMain;
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
     if (isPlayer) {
       if (unbreakableActive) {
-        // Golden Firki unbreakable shield aura — radiant pulsing white-gold blade!
         const pulse = 0.8 + 0.2 * Math.sin(time * 22);
         buildPath();
         ctx.strokeStyle = `rgba(253, 224, 71, ${0.85 * pulse})`;
@@ -993,7 +1296,6 @@ export class Renderer {
         ctx.lineWidth = 2.0;
         ctx.stroke();
       } else if (tensionNorm > 0.8) {
-        // Flashing red warning strobe above 80% tension (even while cooling down!).
         const flash = 0.5 + 0.5 * Math.sin(time * 28);
         const strobe = flash > 0.45 ? 1 : 0.25;
         buildPath();
@@ -1010,8 +1312,17 @@ export class Renderer {
         ctx.strokeStyle = flash > 0.5 ? '#ffffff' : '#fecaca';
         ctx.lineWidth = 1.9;
         ctx.stroke();
+      } else if (neonNightActive) {
+        buildPath();
+        ctx.strokeStyle = kite.isKheench ? 'rgba(56, 189, 248, 0.78)' : 'rgba(52, 211, 153, 0.6)';
+        ctx.lineWidth = kite.isKheench ? 8.2 : 4.8;
+        ctx.stroke();
+
+        buildPath();
+        ctx.strokeStyle = kite.isKheench ? '#e0f2fe' : '#a7f3d0';
+        ctx.lineWidth = 2.1;
+        ctx.stroke();
       } else if (kite.isKheench || tensionNorm > 0.22 || windBoostActive) {
-        // Progressive golden glow intensifies smoothly as Tension climbs (cyan shimmer on Wind Gust!).
         const charge = clamp(tensionNorm / 0.8, 0, 1);
         const heatAlpha = kite.isKheench ? 0.55 + charge * 0.36 : Math.max(charge * 0.52, windBoostActive ? 0.45 : 0);
         const g = Math.round(lerp(205, 138, charge * charge));
@@ -1036,7 +1347,6 @@ export class Renderer {
         ctx.lineWidth = 1.85 + charge * 0.5;
         ctx.stroke();
       } else {
-        // Relaxed Dheel string — subtle crisp ivory thread
         buildPath();
         ctx.strokeStyle = 'rgba(255, 248, 230, 0.34)';
         ctx.lineWidth = 3.2;
@@ -1049,31 +1359,41 @@ export class Renderer {
       }
     } else {
       const telegraph = kite.telegraphTimer > 0;
+      const isRoyal =
+        kite.kind === 'boss' ||
+        kite.kind === 'yuvraj' ||
+        kite.kind === 'rani' ||
+        kite.kind === 'raja' ||
+        kite.kind === 'samrat';
       if (kite.isKheench || telegraph || kite.clashHeat > 0.1) {
         const pulse = telegraph ? 0.55 + 0.45 * Math.sin(time * 32) : 0.75;
         buildPath();
         ctx.strokeStyle =
-          kite.kind === 'raja'
-            ? `rgba(251, 191, 36, ${0.84 * pulse})`
-            : kite.kind === 'boss'
-              ? `rgba(253, 224, 71, ${0.68 * pulse})`
-              : `rgba(244, 63, 94, ${0.65 * pulse})`;
-        ctx.lineWidth = kite.kind === 'raja' ? 5.8 : 4.6;
+          kite.kind === 'samrat'
+            ? `rgba(251, 191, 36, ${0.9 * pulse})`
+            : kite.kind === 'yuvraj'
+              ? `rgba(96, 165, 250, ${0.8 * pulse})`
+              : kite.kind === 'rani'
+                ? `rgba(244, 114, 182, ${0.82 * pulse})`
+                : isRoyal
+                  ? `rgba(253, 224, 71, ${0.76 * pulse})`
+                  : `rgba(244, 63, 94, ${0.65 * pulse})`;
+        ctx.lineWidth = kite.kind === 'samrat' ? 6.4 : isRoyal ? 5.2 : 4.6;
         ctx.stroke();
 
         buildPath();
-        ctx.strokeStyle = kite.kind === 'boss' || kite.kind === 'raja' ? '#fefce8' : '#ffe4e6';
-        ctx.lineWidth = kite.kind === 'raja' ? 2.1 : 1.65;
+        ctx.strokeStyle = isRoyal ? '#fefce8' : '#ffe4e6';
+        ctx.lineWidth = isRoyal ? 2.0 : 1.65;
         ctx.stroke();
       } else {
         buildPath();
-        ctx.strokeStyle = 'rgba(30, 18, 28, 0.55)';
-        ctx.lineWidth = 2.0;
+        ctx.strokeStyle = kite.kind === 'player2' ? 'rgba(253, 186, 116, 0.7)' : 'rgba(30, 18, 28, 0.55)';
+        ctx.lineWidth = kite.kind === 'player2' ? 2.2 : 2.0;
         ctx.stroke();
 
         buildPath();
-        ctx.strokeStyle = 'rgba(255, 228, 200, 0.45)';
-        ctx.lineWidth = 1.05;
+        ctx.strokeStyle = kite.kind === 'player2' ? '#fff7ed' : 'rgba(255, 228, 200, 0.45)';
+        ctx.lineWidth = 1.15;
         ctx.stroke();
       }
     }
@@ -1091,21 +1411,26 @@ export class Renderer {
     ctx.save();
     ctx.globalAlpha = kite.alpha * (kite.spawnProtection > 1.2 ? 0.72 : 1);
 
-    // Draw Verlet tails behind kite body
+    // Draw triple Verlet tails on Royal Bosses (twin on Tukkal, single on standard kites)
+    const isRoyalBoss =
+      kite.kind === 'yuvraj' || kite.kind === 'rani' || kite.kind === 'raja' || kite.kind === 'samrat';
     this.drawVerletTail(
       ctx,
       kite.tailNodes,
       kite.palette.tailA,
       kite.palette.tailB,
-      kite.kind === 'raja' ? 5.2 : kite.kind === 'boss' ? 4.4 : 3.2
+      kite.kind === 'samrat' ? 5.8 : isRoyalBoss ? 5.0 : kite.kind === 'boss' ? 4.4 : 3.2
     );
+    if (kite.tailNodesMid.length > 0) {
+      this.drawVerletTail(ctx, kite.tailNodesMid, kite.palette.trim, kite.palette.tailA, 4.4);
+    }
     if (kite.tailNodesRight.length > 0) {
       this.drawVerletTail(
         ctx,
         kite.tailNodesRight,
         kite.palette.tailB,
         kite.palette.tailA,
-        kite.kind === 'raja' ? 4.8 : 4.0
+        kite.kind === 'samrat' ? 5.4 : isRoyalBoss ? 4.6 : 4.0
       );
     }
 
@@ -1113,26 +1438,50 @@ export class Renderer {
     ctx.rotate(kite.angle);
 
     const s = kite.size;
-    const hw = s * 0.78;
-    const topY = -s * 0.92;
+    // Loadout wing silhouette shaping (Chand Tara swept / Gedi wide-shouldered)
+    const hw = s * (kite.shape === 'gedi' ? 0.92 : kite.shape === 'chandtara' ? 0.72 : 0.78);
+    const topY = -s * (kite.shape === 'chandtara' ? 1.02 : 0.92);
     const botY = s * 0.98;
 
-    // Raja Patang imperial fiery-gold aura halo
-    if (kite.kind === 'raja') {
-      const auraR = s * (2.3 + Math.sin(time * 9) * 0.12);
+    // Emperor / Royal Boss glowing aura halos
+    if (kite.kind === 'samrat') {
+      const auraR = s * (2.6 + Math.sin(time * 11) * 0.16);
       const aura = ctx.createRadialGradient(0, 0, s * 0.4, 0, 0, auraR);
-      if (kite.hp === 1) {
-        aura.addColorStop(0, 'rgba(254, 215, 170, 0.62)');
-        aura.addColorStop(0.5, 'rgba(239, 68, 68, 0.34)');
-        aura.addColorStop(1, 'rgba(185, 28, 28, 0)');
-      } else {
-        aura.addColorStop(0, 'rgba(254, 240, 138, 0.6)');
-        aura.addColorStop(0.52, 'rgba(245, 158, 11, 0.28)');
-        aura.addColorStop(1, 'rgba(153, 27, 27, 0)');
-      }
+      aura.addColorStop(0, 'rgba(254, 240, 138, 0.65)');
+      aura.addColorStop(0.45, 'rgba(245, 158, 11, 0.36)');
+      aura.addColorStop(0.75, 'rgba(220, 38, 38, 0.18)');
+      aura.addColorStop(1, 'rgba(153, 27, 27, 0)');
       ctx.fillStyle = aura;
       ctx.beginPath();
       ctx.arc(0, 0, auraR, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (kite.kind === 'raja') {
+      const auraR = s * (2.3 + Math.sin(time * 9) * 0.12);
+      const aura = ctx.createRadialGradient(0, 0, s * 0.4, 0, 0, auraR);
+      aura.addColorStop(0, kite.hp === 1 ? 'rgba(254, 215, 170, 0.62)' : 'rgba(254, 240, 138, 0.6)');
+      aura.addColorStop(0.5, kite.hp === 1 ? 'rgba(239, 68, 68, 0.34)' : 'rgba(245, 158, 11, 0.28)');
+      aura.addColorStop(1, 'rgba(153, 27, 27, 0)');
+      ctx.fillStyle = aura;
+      ctx.beginPath();
+      ctx.arc(0, 0, auraR, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (kite.kind === 'rani') {
+      const aura = ctx.createRadialGradient(0, 0, s * 0.35, 0, 0, s * 2.15);
+      aura.addColorStop(0, 'rgba(251, 207, 232, 0.56)');
+      aura.addColorStop(0.55, 'rgba(236, 72, 153, 0.24)');
+      aura.addColorStop(1, 'rgba(190, 18, 60, 0)');
+      ctx.fillStyle = aura;
+      ctx.beginPath();
+      ctx.arc(0, 0, s * 2.15, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (kite.kind === 'yuvraj') {
+      const aura = ctx.createRadialGradient(0, 0, s * 0.35, 0, 0, s * 2.1);
+      aura.addColorStop(0, 'rgba(224, 242, 254, 0.56)');
+      aura.addColorStop(0.55, 'rgba(59, 130, 246, 0.24)');
+      aura.addColorStop(1, 'rgba(29, 78, 216, 0)');
+      ctx.fillStyle = aura;
+      ctx.beginPath();
+      ctx.arc(0, 0, s * 2.1, 0, Math.PI * 2);
       ctx.fill();
     } else if (kite.kind === 'boss') {
       // Golden Tukkal radiant aura halo
@@ -1212,8 +1561,8 @@ export class Renderer {
 
     // Traditional two-tone diagonal / chevron patang artwork
     ctx.fillStyle = kite.palette.secondary;
-    if (kite.kind === 'player') {
-      // Bold peacock & marigold chevron band
+    if (kite.kind === 'player' || kite.kind === 'player2') {
+      // Bold chevron band
       ctx.beginPath();
       ctx.moveTo(-hw, -s * 0.1);
       ctx.lineTo(0, -s * 0.56);
@@ -1224,13 +1573,80 @@ export class Renderer {
       ctx.closePath();
       ctx.fill();
 
-      // Crimson top crest triangle
       ctx.fillStyle = kite.palette.accent;
       ctx.beginPath();
       ctx.moveTo(0, topY);
       ctx.lineTo(hw * 0.58, topY * 0.34);
       ctx.lineTo(-hw * 0.58, topY * 0.34);
       ctx.closePath();
+      ctx.fill();
+    } else if (kite.kind === 'samrat') {
+      // Emperor Samrat Patang: obsidian-gold geometric sunburst mandala & ruby core
+      ctx.fillStyle = '#f59e0b';
+      for (let i = 0; i < 12; i++) {
+        const a = (i / 12) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(Math.cos(a - 0.14) * s * 0.72, Math.sin(a - 0.14) * s * 0.72);
+        ctx.lineTo(Math.cos(a + 0.14) * s * 0.72, Math.sin(a + 0.14) * s * 0.72);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.fillStyle = '#141224';
+      ctx.strokeStyle = '#fef08a';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.arc(0, 0, s * 0.32, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#ef4444';
+      ctx.beginPath();
+      ctx.arc(0, 0, s * 0.15, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (kite.kind === 'rani') {
+      // Queen Rani Patang: ornate 8-petal golden lotus mandala
+      ctx.fillStyle = '#fde047';
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        ctx.save();
+        ctx.rotate(a);
+        ctx.beginPath();
+        ctx.ellipse(0, -s * 0.3, s * 0.12, s * 0.25, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+      ctx.fillStyle = '#be123c';
+      ctx.strokeStyle = '#fef08a';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(0, 0, s * 0.16, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else if (kite.kind === 'yuvraj') {
+      // Prince Yuvraj Patang: crisp silver diamond filigree & sapphire crescent crest
+      ctx.fillStyle = kite.palette.secondary;
+      ctx.beginPath();
+      ctx.moveTo(0, -s * 0.62);
+      ctx.lineTo(hw * 0.68, 0);
+      ctx.lineTo(0, s * 0.62);
+      ctx.lineTo(-hw * 0.68, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.9;
+      ctx.stroke();
+
+      ctx.fillStyle = '#1d4ed8';
+      ctx.beginPath();
+      ctx.arc(0, 0, s * 0.22, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#e0f2fe';
+      ctx.beginPath();
+      ctx.arc(-s * 0.05, -s * 0.02, s * 0.14, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#1d4ed8';
+      ctx.beginPath();
+      ctx.arc(s * 0.03, -s * 0.05, s * 0.13, 0, Math.PI * 2);
       ctx.fill();
     } else if (kite.kind === 'raja') {
       // Imperial Raja Patang: gilded nested diamonds, royal indigo crest & blazing sunburst jewel
@@ -1339,17 +1755,17 @@ export class Renderer {
     ctx.quadraticCurveTo(0, -s * 0.48, hw - 2, 0);
     ctx.stroke();
 
-    // Ornate golden crown emblem on Golden Tukkal & Raja Patang (+ 2-pip clash indicator for Raja!)
-    if (kite.kind === 'boss' || kite.kind === 'raja') {
-      const cw = kite.kind === 'raja' ? 1.38 : 1.0;
-      ctx.fillStyle = '#fef08a';
-      ctx.strokeStyle = '#78350f';
-      ctx.lineWidth = kite.kind === 'raja' ? 1.8 : 1.4;
+    // Ornate golden crown emblem on all Royal Bosses & Golden Tukkal + floating HP diamond pips!
+    if (kite.kind === 'boss' || isRoyalBoss) {
+      const cw = kite.kind === 'samrat' ? 1.62 : kite.kind === 'raja' ? 1.38 : 1.12;
+      ctx.fillStyle = kite.kind === 'yuvraj' ? '#e2e8f0' : '#fef08a';
+      ctx.strokeStyle = kite.kind === 'yuvraj' ? '#1e3a8a' : '#78350f';
+      ctx.lineWidth = isRoyalBoss ? 1.9 : 1.4;
       ctx.beginPath();
       ctx.moveTo(-11 * cw, topY - 4);
       ctx.lineTo(-14 * cw, topY - 16 * cw);
       ctx.lineTo(-5 * cw, topY - 10 * cw);
-      ctx.lineTo(0, topY - 21 * cw);
+      ctx.lineTo(0, topY - 22 * cw);
       ctx.lineTo(5 * cw, topY - 10 * cw);
       ctx.lineTo(14 * cw, topY - 16 * cw);
       ctx.lineTo(11 * cw, topY - 4);
@@ -1357,16 +1773,16 @@ export class Renderer {
       ctx.fill();
       ctx.stroke();
 
-      // Jewel accents on Raja Patang crown + floating diamond HP pips for any multi-hit boss (Mini-Boss / Raja Patang)
+      // Jewel accents & dynamic floating diamond HP pips for any multi-hit boss (2, 3, or 4 pips!)
       if (kite.maxHp > 1 && kite.state === 'active') {
-        if (kite.kind === 'raja') {
-          ctx.fillStyle = kite.hp === 1 ? '#fb7185' : '#e11d48';
+        if (isRoyalBoss) {
+          ctx.fillStyle = kite.kind === 'yuvraj' ? '#38bdf8' : kite.kind === 'rani' ? '#ec4899' : '#e11d48';
           ctx.beginPath();
-          ctx.arc(0, topY - 14 * cw, 2.8, 0, Math.PI * 2);
+          ctx.arc(0, topY - 14 * cw, 3.0, 0, Math.PI * 2);
           ctx.fill();
         }
 
-        const pipY = topY - (kite.kind === 'raja' ? 38 : 30);
+        const pipY = topY - (kite.kind === 'samrat' ? 48 : isRoyalBoss ? 38 : 30);
         for (let p = 0; p < kite.maxHp; p++) {
           const px = (p - (kite.maxHp - 1) * 0.5) * 16;
           ctx.fillStyle = p < kite.hp ? '#fde047' : 'rgba(30, 15, 28, 0.65)';

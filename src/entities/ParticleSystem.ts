@@ -216,6 +216,23 @@ export class ParticleSystem {
     }
   }
 
+  /** Subtle white-gold sparkler flare waved by rooftop Agaasi spectators after a cut. */
+  public emitSparkler(x: number, y: number): void {
+    const palette = ['#ffffff', '#fef08a', '#fbbf24'];
+    const ang = Math.random() * Math.PI * 2;
+    const spd = 24 + Math.random() * 68;
+    this.sparks.push({
+      x,
+      y,
+      vx: Math.cos(ang) * spd,
+      vy: Math.sin(ang) * spd - 24,
+      life: 0,
+      maxLife: 0.22 + Math.random() * 0.2,
+      size: 1.6 + Math.random() * 1.4,
+      color: palette[Math.floor(Math.random() * palette.length)],
+    });
+  }
+
   /** Launches a multi-ring festive firework burst (Victory screen & level clears). */
   public emitFirework(x: number, y: number): void {
     const palettes = [

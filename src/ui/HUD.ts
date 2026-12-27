@@ -1,20 +1,28 @@
 /**
- * Minimalist responsive DOM HUD & overlay controller for
- * Kai Po Che! — Uttarayan Physics Duel.
- * Manages:
- *  - Gameplay HUD (Score, Cut Streak, Wave badge, rotating Wind Compass, Tension Meter, Pause/Mute)
- *  - Title Screen with animated background, rotating Uttarayan lore, High Score, Play Now
- *  - 1-Screen Controls Card (visual Kheench vs Dheel comparison)
- *  - Pause Overlay & Game Over Screen
+ * Minimalist responsive DOM HUD, sleek Top Game Mode Menu Bar, Patang Bazaar loadout modal,
+ * Accessibility/Telemetry Settings modal, First-Run Tutorial card, Achievement toasts,
+ * Rank Grades, Postcard Export trigger, and Pause/GameOver/Victory overlays.
  */
 
+import {
+  ACHIEVEMENTS,
+  GAME_MODES,
+  KITE_SHAPES,
+  MANJHA_THREADS,
+  type AchievementId,
+  type GameMode,
+  type KiteShapeId,
+  type LoadoutConfig,
+  type ManjhaId,
+  type RankGrade,
+  type SettingsConfig,
+} from '../data/Catalog.ts';
 import type { WindState } from '../engine/Physics.ts';
 
 export type GameScreen = 'MENU' | 'PLAYING' | 'PAUSED' | 'GAMEOVER' | 'VICTORY';
-export type GameMode = 'campaign' | 'endless';
-export type TimeOfDayLabel = 'MORNING' | 'AFTERNOON' | 'SUNSET' | 'NIGHT' | 'FINALE';
+export type TimeOfDayLabel = 'DAWN' | 'MIDDAY' | 'AFTERNOON' | 'SUNSET' | 'NIGHT' | 'FINALE';
 
-export const UTTARAYAN_FACTS: string[] = [
+export const UTTARAYAN_FACTS: readonly string[] = [
   '“Kai Po Che!” rings across Ahmedabad’s rooftops in Gujarati the instant a rival’s kite string is sliced free.',
   'In Old Ahmedabad’s historic pols, densely packed houses link entire neighborhoods into bustling terrace kite arenas.',
   'On January 14 (Makar Sankranti), millions in Gujarat celebrate the sun’s northward shift by painting the winter sky with paper patangs.',
@@ -36,22 +44,31 @@ export interface HUDCallbacks {
   onMainMenu: () => void;
   onMuteToggle: () => void;
   onDholToggle: () => void;
+  onFirkiAssist: () => void;
+  onLoadoutChange: (loadout: LoadoutConfig) => void;
+  onSettingsChange: (settings: SettingsConfig) => void;
+  onExportPostcard: (isVictory: boolean) => void;
   onTouchKheenchChange: (active: boolean) => void;
 }
 
 export interface HUDUpdateData {
+  mode: GameMode;
   score: number;
   streak: number;
   streakTimerRatio: number;
-  /** Label shown in top-left pill (e.g. `Level 2 • Cut 3/5 Kites` or `WAVE 2`). */
   statusLabel: string;
   timeOfDayLabel: TimeOfDayLabel;
-  kitesCut: number;
   tension: number;
   isKheench: boolean;
   isStunned: boolean;
   unbreakableRatio: number;
   windBoostRatio: number;
+  firkiAssistCooldown: number;
+  firkiAssistActive: boolean;
+  miniEventLabel: string | null;
+  p1Wins: number;
+  p2Wins: number;
+  p2Tension: number;
   wind: WindState;
   muted: boolean;
   dholEnabled: boolean;
@@ -64,7 +81,10 @@ export interface GameOverData {
   kitesCut: number;
   bestStreak: number;
   wave: number;
-  reason: 'tension' | 'cut';
+  rankGrade: RankGrade;
+  reason: 'tension' | 'cut' | 'duel2p';
+  winnerText?: string;
+  modeLabel: string;
 }
 
 export interface VictoryData {
@@ -73,6 +93,9 @@ export interface VictoryData {
   isNewBest: boolean;
   kitesCut: number;
   bestStreak: number;
+  rankGrade: RankGrade;
+  bossesDefeated: string[];
+  modeLabel: string;
 }
 
 export class HUD {
@@ -81,15 +104,17 @@ export class HUD {
   private hudRoot!: HTMLElement;
   private menuOverlay!: HTMLElement;
   private controlsOverlay!: HTMLElement;
+  private bazaarOverlay!: HTMLElement;
+  private settingsOverlay!: HTMLElement;
   private pauseOverlay!: HTMLElement;
   private gameoverOverlay!: HTMLElement;
   private victoryOverlay!: HTMLElement;
-  private modeCampaignBtn!: HTMLButtonElement;
-  private modeEndlessBtn!: HTMLButtonElement;
+  private toastRoot!: HTMLElement;
 
-  // Dynamic HUD element references
+  // Dynamic HUD refs
+  private scoreCardEl!: HTMLElement;
   private scoreEl!: HTMLElement;
-  private waveEl!: HTMLElement;
+  private statusEl!: HTMLElement;
   private todEl!: HTMLElement;
   private streakBox!: HTMLElement;
   private streakVal!: HTMLElement;
@@ -98,6 +123,12 @@ export class HUD {
   private firkiFillEl!: HTMLElement;
   private gustPillEl!: HTMLElement;
   private gustFillEl!: HTMLElement;
+  private eventPillEl!: HTMLElement;
+  private assistBtnEl!: HTMLButtonElement;
+  private assistTextEl!: HTMLElement;
+  private duelStripEl!: HTMLElement;
+  private duelP1El!: HTMLElement;
+  private duelP2El!: HTMLElement;
   private windArrowEl!: HTMLElement;
   private windSpeedEl!: HTMLElement;
   private windArcEl!: SVGCircleElement;
@@ -105,6 +136,9 @@ export class HUD {
   private tensionPctEl!: HTMLElement;
   private tensionModeEl!: HTMLElement;
   private tensionWrapEl!: HTMLElement;
+  private p2TensionWrapEl!: HTMLElement;
+  private p2TensionBarEl!: HTMLElement;
+  private p2TensionPctEl!: HTMLElement;
   private muteBtnHud!: HTMLButtonElement;
   private dholBtnHud!: HTMLButtonElement;
   private muteBtnPause!: HTMLButtonElement;
@@ -113,18 +147,35 @@ export class HUD {
   private touchKheenchBtn!: HTMLButtonElement;
 
   private menuHighScoreEl!: HTMLElement;
+  private menuModeDescEl!: HTMLElement;
   private menuLoreEl!: HTMLElement;
   private goLoreEl!: HTMLElement;
-  private controlsOpen = false;
+  private achCountEl!: HTMLElement;
+
   private activeScreen: GameScreen = 'MENU';
+  private activeMode: GameMode = 'campaign';
+  private controlsOpen = false;
+  private bazaarOpen = false;
+  private settingsOpen = false;
   private announcementTimer = 0;
   private lastMuted: boolean | null = null;
   private lastDholEnabled: boolean | null = null;
-
   private factIndex = Math.floor(Math.random() * UTTARAYAN_FACTS.length);
 
-  constructor(callbacks: HUDCallbacks) {
+  private currentLoadout: LoadoutConfig;
+  private currentSettings: SettingsConfig;
+  private unlockedAchievements: Set<AchievementId>;
+
+  constructor(
+    callbacks: HUDCallbacks,
+    initialLoadout: LoadoutConfig,
+    initialSettings: SettingsConfig,
+    initialAchievements: Set<AchievementId>
+  ) {
     this.callbacks = callbacks;
+    this.currentLoadout = { ...initialLoadout };
+    this.currentSettings = { ...initialSettings };
+    this.unlockedAchievements = new Set(initialAchievements);
     this.mount();
   }
 
@@ -134,24 +185,54 @@ export class HUD {
     return text;
   }
 
+  private requireEl(id: string): HTMLElement {
+    const el = document.getElementById(id);
+    if (!el) throw new Error(`Missing required HUD element: #${id}`);
+    return el;
+  }
+
   private mount(): void {
     this.hudRoot = this.requireEl('hud-root');
     this.menuOverlay = this.requireEl('menu-overlay');
     this.controlsOverlay = this.requireEl('controls-overlay');
+    this.bazaarOverlay = this.requireEl('bazaar-overlay');
+    this.settingsOverlay = this.requireEl('settings-overlay');
     this.pauseOverlay = this.requireEl('pause-overlay');
     this.gameoverOverlay = this.requireEl('gameover-overlay');
     this.victoryOverlay = this.requireEl('victory-overlay');
+    this.toastRoot = this.requireEl('toast-root');
 
-    // Gameplay HUD
+    this.mountHUD();
+    this.mountMenu();
+    this.mountControls();
+    this.mountBazaar();
+    this.mountSettings();
+    this.mountPause();
+    this.mountGameOver();
+    this.mountVictory();
+    this.bindDynamicRefs();
+    this.bindEvents();
+
+    this.menuLoreEl.textContent = this.nextFact();
+    this.setMode(this.activeMode);
+    this.updateAchievementBadge();
+  }
+
+  private mountHUD(): void {
     this.hudRoot.innerHTML = `
       <div class="hud-top">
         <div class="hud-left">
-          <div class="hud-stat-card">
+          <div class="hud-stat-card" id="hud-score-card">
             <span class="hud-label">SCORE</span>
             <span class="hud-value" id="hud-score">0</span>
           </div>
-          <div class="hud-pill hud-wave-pill" id="hud-wave">WAVE 1</div>
-          <div class="hud-pill hud-time-pill" id="hud-tod" data-phase="MORNING">MORNING</div>
+          <div class="duel-strip" id="hud-duel-strip" hidden>
+            <span class="duel-p1" id="hud-duel-p1">P1: 0/3</span>
+            <span class="duel-vs">vs</span>
+            <span class="duel-p2" id="hud-duel-p2">P2: 0/3</span>
+          </div>
+          <div class="hud-pill hud-wave-pill" id="hud-status">Level 1/10</div>
+          <div class="hud-pill hud-time-pill" id="hud-tod" data-phase="DAWN">DAWN</div>
           <div class="hud-streak" id="hud-streak" data-active="false">
             <span class="hud-streak-label">STREAK</span>
             <span class="hud-streak-val" id="hud-streak-val">×1</span>
@@ -166,6 +247,7 @@ export class HUD {
               <span>WIND GUST</span>
               <div class="pu-track"><div class="pu-fill" id="hud-pu-gust-fill"></div></div>
             </div>
+            <div class="powerup-pill pu-event" id="hud-pu-event" data-active="false"></div>
           </div>
         </div>
 
@@ -189,8 +271,14 @@ export class HUD {
         </div>
 
         <div class="hud-actions">
+          <button class="icon-btn assist-btn" id="hud-assist-btn" title="Firki Holder Assist (Shift / E)" aria-label="Activate Firki Holder Assist">
+            <span id="hud-assist-text">⚡</span>
+          </button>
           <button class="icon-btn dhol-btn" id="hud-dhol-btn" title="Toggle Dhol Rhythm (B)" aria-label="Toggle Dhol rhythm">
             ${this.dholIconSvg(true)}
+          </button>
+          <button class="icon-btn" id="hud-settings-btn" title="Settings & Accessibility" aria-label="Settings">
+            ${this.gearIconSvg()}
           </button>
           <button class="icon-btn" id="hud-mute-btn" title="Mute / Unmute (M)" aria-label="Toggle audio">
             ${this.soundIconSvg(false)}
@@ -216,7 +304,18 @@ export class HUD {
             <div class="tension-fill" id="hud-tension-bar"></div>
             <div class="tension-danger-mark" style="left: 80%"></div>
           </div>
-          <div class="tension-hint" id="hud-tension-hint">Hold Click / Space: <strong>Kheench</strong> (Cut) · Release: <strong>Dheel</strong> (Cool)</div>
+          <div class="tension-hint" id="hud-tension-hint">Hold Click / Space: <strong>Kheench</strong> · Release 75–90%: <strong>Perfect Dheel</strong> · <code>Shift</code> Assist</div>
+        </div>
+
+        <div class="tension-wrap tension-p2" id="hud-p2-tension-wrap" hidden>
+          <div class="tension-header">
+            <span class="tension-mode">P2 · ARROWS + ENTER</span>
+            <span class="tension-pct" id="hud-p2-tension-pct">0%</span>
+          </div>
+          <div class="tension-track">
+            <div class="tension-fill" id="hud-p2-tension-bar"></div>
+            <div class="tension-danger-mark" style="left: 80%"></div>
+          </div>
         </div>
       </div>
 
@@ -225,13 +324,28 @@ export class HUD {
         <small>HOLD</small>
       </button>
     `;
+  }
 
-    // Title Screen Overlay
+  private mountMenu(): void {
+    const modeButtons = GAME_MODES.map(
+      (m) => `
+        <button type="button" class="mode-tab" data-mode="${m.id}">
+          ${m.shortLabel}
+        </button>`
+    ).join('');
+
     this.menuOverlay.innerHTML = `
+      <nav class="top-mode-bar" aria-label="Game Modes">
+        <div class="top-mode-tabs">${modeButtons}</div>
+        <button type="button" class="icon-btn top-settings-btn" id="btn-menu-settings" title="Settings & Accessibility" aria-label="Open Settings">
+          ${this.gearIconSvg()}
+        </button>
+      </nav>
+
       <div class="menu-shell">
         <div class="title-lockup">
           <div class="emblem-wrap" aria-hidden="true">
-            <svg viewBox="0 0 72 72" width="58" height="58">
+            <svg viewBox="0 0 72 72" width="54" height="54">
               <defs>
                 <linearGradient id="crestGrad" x1="0" y1="0" x2="1" y2="1">
                   <stop offset="0%" stop-color="#fef08a"/>
@@ -251,50 +365,31 @@ export class HUD {
           <div class="game-subtitle">Uttarayan Physics Duel</div>
         </div>
 
-        <div class="menu-highscore">
-          <span class="hs-label">BEST SCORE</span>
-          <span class="hs-value" id="menu-highscore">0</span>
-        </div>
+        <p class="mode-desc-line" id="menu-mode-desc"></p>
 
-        <div class="mode-selector" role="group" aria-label="Choose game mode">
-          <button type="button" class="mode-btn is-selected" id="mode-campaign-btn">
-            <strong>Festival Campaign</strong>
-            <span>5 Levels</span>
-          </button>
-          <button type="button" class="mode-btn" id="mode-endless-btn">
-            <strong>Endless Uttarayan</strong>
-            <span>Score Rush</span>
-          </button>
+        <div class="menu-meta-row">
+          <div class="menu-highscore">
+            <span class="hs-label">BEST</span>
+            <span class="hs-value" id="menu-highscore">0</span>
+          </div>
+          <div class="menu-highscore menu-ach-pill">
+            <span class="hs-label">ACHIEVEMENTS</span>
+            <span class="hs-value" id="menu-ach-count">0/6</span>
+          </div>
         </div>
 
         <div class="menu-actions">
-          <button class="btn-primary" id="btn-play">Play Now</button>
-          <button class="btn-secondary" id="btn-open-controls">Controls &amp; Rules</button>
-        </div>
-
-        <div class="mini-mechanics">
-          <div class="mini-pill mini-kheench">
-            <span class="mini-dot"></span>
-            <div>
-              <strong>Kheench</strong> <span class="mini-sub">Hold Click / Space</span>
-              <div class="mini-desc">Pull taut to slice · Fills Tension</div>
-            </div>
-          </div>
-          <div class="mini-vs">vs</div>
-          <div class="mini-pill mini-dheel">
-            <span class="mini-dot"></span>
-            <div>
-              <strong>Dheel</strong> <span class="mini-sub">Release</span>
-              <div class="mini-desc">Drift &amp; dodge · Cools Tension</div>
-            </div>
-          </div>
+          <button class="btn-primary" id="btn-play">Fly Now</button>
+          <button class="btn-secondary" id="btn-open-bazaar">Patang Bazaar</button>
+          <button class="btn-secondary" id="btn-open-controls">Controls</button>
         </div>
 
         <p class="lore-strip" id="menu-lore"></p>
       </div>
     `;
+  }
 
-    // Dedicated 1-Screen Controls Card
+  private mountControls(): void {
     this.controlsOverlay.innerHTML = `
       <div class="modal-card controls-card">
         <div class="modal-header">
@@ -316,7 +411,7 @@ export class HUD {
               <text x="12" y="17" fill="#fde68a" font-size="10" font-weight="800" letter-spacing="0.4">TAUT STRING = CUT!</text>
             </svg>
             <h3>Kheench (Hold to Cut)</h3>
-            <p>Hold <strong>Left Click</strong>, <strong>Space</strong>, or touch button. Your string glows gold, speed surges, and cutting power spikes — watch the <strong>Tension Meter</strong> or it snaps at 100%!</p>
+            <p>Hold <strong>Left Click</strong>, <strong>Space</strong>, or touch button. Your string glows gold and slices rivals — watch Tension or it snaps at 100%!</p>
           </div>
 
           <div class="ctrl-panel ctrl-dheel">
@@ -327,20 +422,16 @@ export class HUD {
               <path d="M 103 31 L 111 36 L 103 41" fill="none" stroke="#7dd3fc" stroke-width="2" stroke-linecap="round"/>
               <text x="12" y="17" fill="#bae6fd" font-size="10" font-weight="800" letter-spacing="0.4">SLACK = COOL &amp; GLIDE</text>
             </svg>
-            <h3>Dheel (Release to Cool Down)</h3>
-            <p>Release <strong>Click / Space</strong> to slacken your manjha. Drift smoothly with the wind, dodge rival attacks, and rapidly cool your Tension Meter.</p>
+            <h3>Dheel (Release to Cool)</h3>
+            <p>Release <strong>Click / Space</strong> to glide safely. Releasing at <strong>75%–90%</strong> Tension triggers a <strong>PERFECT DHEEL!</strong> (instant 0% + speed burst).</p>
           </div>
         </div>
 
         <div class="controls-row-list">
-          <div class="ctrl-chip"><strong>Steer</strong> Mouse / Touch Drag or Arrow Keys / WASD</div>
-          <div class="ctrl-chip"><strong>Patang</strong> Colorful diamond kite — dodges fast</div>
-          <div class="ctrl-chip"><strong>Fighter</strong> Red/Black kite — chases your string for <em>Pench</em></div>
-          <div class="ctrl-chip"><strong>Golden Tukkal</strong> Rare glowing kite = <strong>3× Points</strong></div>
-          <div class="ctrl-chip"><strong>Golden Firki</strong> Tension → 0% + 5s unbreakable string</div>
-          <div class="ctrl-chip"><strong>Wind Gust</strong> Speed &amp; cutting-power boost</div>
-          <div class="ctrl-chip"><strong>Raja Patang</strong> Finale (3 clashes) &amp; Endless every 5 cuts</div>
-          <div class="ctrl-chip"><strong>Birds</strong> Dodge flocks · <code>P</code>/<code>Esc</code> Pause · <code>B</code> Dhol · <code>M</code> Mute</div>
+          <div class="ctrl-chip"><strong>Steer</strong> Mouse / Trackpad / Touch Drag / WASD</div>
+          <div class="ctrl-chip"><strong>Firki Assist</strong> <code>Shift</code> or <code>E</code> (20s CD)</div>
+          <div class="ctrl-chip"><strong>2P Duel</strong> P1 <code>WASD</code>+<code>Space</code> · P2 <code>Arrows</code>+<code>Enter</code></div>
+          <div class="ctrl-chip"><strong>Shortcuts</strong> <code>P</code>/<code>Esc</code> Pause · <code>B</code> Dhol · <code>M</code> Mute</div>
         </div>
 
         <div class="modal-footer">
@@ -348,8 +439,98 @@ export class HUD {
         </div>
       </div>
     `;
+  }
 
-    // Pause Overlay
+  private mountBazaar(): void {
+    const shapeCards = KITE_SHAPES.map(
+      (s) => `
+        <button type="button" class="bazaar-card" data-shape="${s.id}">
+          <strong>${s.name}</strong>
+          <span>${s.trait}</span>
+        </button>`
+    ).join('');
+
+    const manjhaCards = MANJHA_THREADS.map(
+      (m) => `
+        <button type="button" class="bazaar-card" data-manjha="${m.id}">
+          <strong>${m.name}</strong>
+          <span>${m.trait}</span>
+        </button>`
+    ).join('');
+
+    this.bazaarOverlay.innerHTML = `
+      <div class="modal-card bazaar-card-shell">
+        <div class="modal-header">
+          <div>
+            <div class="modal-eyebrow">OLD AHMEDABAD</div>
+            <h2>Patang Bazaar</h2>
+          </div>
+          <button class="icon-btn" id="btn-close-bazaar" aria-label="Close Patang Bazaar">✕</button>
+        </div>
+
+        <div class="bazaar-section-label">Kite Shape</div>
+        <div class="bazaar-grid">${shapeCards}</div>
+
+        <div class="bazaar-section-label">Manjha Thread</div>
+        <div class="bazaar-grid">${manjhaCards}</div>
+
+        <div class="modal-footer">
+          <button class="btn-primary" id="btn-bazaar-done">Equip &amp; Close</button>
+        </div>
+      </div>
+    `;
+  }
+
+  private mountSettings(): void {
+    const achItems = ACHIEVEMENTS.map(
+      (a) => `<div class="ach-item" data-ach="${a.id}"><strong>${a.title}</strong><span>${a.desc}</span></div>`
+    ).join('');
+
+    this.settingsOverlay.innerHTML = `
+      <div class="modal-card settings-card">
+        <div class="modal-header">
+          <div>
+            <div class="modal-eyebrow">ACCESSIBILITY &amp; TELEMETRY</div>
+            <h2>Settings</h2>
+          </div>
+          <button class="icon-btn" id="btn-close-settings" aria-label="Close settings">✕</button>
+        </div>
+
+        <div class="settings-list">
+          <label class="setting-row">
+            <div>
+              <strong>Colorblind String Mode</strong>
+              <span>High-contrast cyan (P1) &amp; bright yellow (rivals) strings</span>
+            </div>
+            <input type="checkbox" id="set-colorblind" />
+          </label>
+          <label class="setting-row">
+            <div>
+              <strong>Reduced Screen Shake</strong>
+              <span>Softens impact camera shake for visual comfort</span>
+            </div>
+            <input type="checkbox" id="set-reduced-shake" />
+          </label>
+          <label class="setting-row">
+            <div>
+              <strong>Physics Telemetry Overlay</strong>
+              <span>Shows live wind vector, tension %, and cut math</span>
+            </div>
+            <input type="checkbox" id="set-telemetry" />
+          </label>
+        </div>
+
+        <div class="bazaar-section-label">Uttarayan Achievements</div>
+        <div class="ach-grid">${achItems}</div>
+
+        <div class="modal-footer">
+          <button class="btn-primary" id="btn-settings-done">Done</button>
+        </div>
+      </div>
+    `;
+  }
+
+  private mountPause(): void {
     this.pauseOverlay.innerHTML = `
       <div class="modal-card compact-card">
         <div class="modal-eyebrow">UTTARAYAN PAUSED</div>
@@ -357,6 +538,7 @@ export class HUD {
         <div class="pause-actions">
           <button class="btn-primary" id="btn-resume">Resume</button>
           <button class="btn-secondary" id="btn-pause-controls">Controls Card</button>
+          <button class="btn-secondary" id="btn-pause-settings">Settings</button>
           <button class="btn-secondary" id="btn-pause-dhol">Dhol Beat: On</button>
           <button class="btn-secondary" id="btn-pause-mute">Audio: On</button>
           <button class="btn-secondary" id="btn-pause-restart">Restart</button>
@@ -364,13 +546,17 @@ export class HUD {
         </div>
       </div>
     `;
+  }
 
-    // Game Over Overlay
+  private mountGameOver(): void {
     this.gameoverOverlay.innerHTML = `
       <div class="modal-card gameover-card">
         <div class="modal-eyebrow" id="go-reason">PENCH LOST</div>
-        <h2 id="go-heading">Dori Cut!</h2>
-        <div class="go-newbest" id="go-newbest" hidden>★ NEW HIGH SCORE ★</div>
+        <h2 id="go-heading">Dori Cut Free!</h2>
+        <div class="go-top-badges">
+          <div class="go-newbest" id="go-newbest" hidden>★ NEW HIGH SCORE ★</div>
+          <div class="rank-badge" id="go-rank">RANK B</div>
+        </div>
 
         <div class="go-score-big">
           <span class="go-score-label">FINAL SCORE</span>
@@ -378,40 +564,33 @@ export class HUD {
         </div>
 
         <div class="go-stats-grid">
-          <div class="go-stat">
-            <span class="go-stat-label">KITES CUT</span>
-            <span class="go-stat-val" id="go-cuts">0</span>
-          </div>
-          <div class="go-stat">
-            <span class="go-stat-label">BEST STREAK</span>
-            <span class="go-stat-val" id="go-streak">0</span>
-          </div>
-          <div class="go-stat">
-            <span class="go-stat-label">HIGH SCORE</span>
-            <span class="go-stat-val" id="go-high">0</span>
-          </div>
-          <div class="go-stat">
-            <span class="go-stat-label">WAVE</span>
-            <span class="go-stat-val" id="go-wave">1</span>
-          </div>
+          <div class="go-stat"><span class="go-stat-label">KITES CUT</span><span class="go-stat-val" id="go-cuts">0</span></div>
+          <div class="go-stat"><span class="go-stat-label">BEST STREAK</span><span class="go-stat-val" id="go-streak">0</span></div>
+          <div class="go-stat"><span class="go-stat-label">HIGH SCORE</span><span class="go-stat-val" id="go-high">0</span></div>
+          <div class="go-stat"><span class="go-stat-label">LEVEL / WAVE</span><span class="go-stat-val" id="go-wave">1</span></div>
         </div>
 
         <p class="lore-strip go-lore" id="go-lore"></p>
 
         <div class="go-actions">
           <button class="btn-primary" id="btn-fly-again">Fly Again</button>
-          <button class="btn-secondary" id="btn-go-menu">Menu</button>
+          <button class="btn-secondary" id="btn-go-postcard">Save Victory Card</button>
+          <button class="btn-ghost" id="btn-go-menu">Menu</button>
         </div>
       </div>
     `;
+  }
 
-    // Grand Finale Victory Overlay (Level 5 Campaign Champion)
+  private mountVictory(): void {
     this.victoryOverlay.innerHTML = `
       <div class="modal-card victory-card">
         <div class="victory-crown" aria-hidden="true">👑</div>
-        <div class="modal-eyebrow">RAJA PATANG DEFEATED</div>
+        <div class="modal-eyebrow">SAMRAT OF THE SKIES</div>
         <h2 class="victory-title">UTTARAYAN CHAMPION!</h2>
-        <div class="go-newbest" id="vic-newbest" hidden>★ NEW HIGH SCORE ★</div>
+        <div class="go-top-badges">
+          <div class="go-newbest" id="vic-newbest" hidden>★ NEW HIGH SCORE ★</div>
+          <div class="rank-badge rank-s" id="vic-rank">RANK S</div>
+        </div>
 
         <div class="go-score-big">
           <span class="go-score-label">CHAMPION SCORE</span>
@@ -419,33 +598,25 @@ export class HUD {
         </div>
 
         <div class="go-stats-grid vic-stats-grid">
-          <div class="go-stat">
-            <span class="go-stat-label">KITES CUT</span>
-            <span class="go-stat-val" id="vic-cuts">0</span>
-          </div>
-          <div class="go-stat">
-            <span class="go-stat-label">BEST STREAK</span>
-            <span class="go-stat-val" id="vic-streak">0</span>
-          </div>
-          <div class="go-stat">
-            <span class="go-stat-label">HIGH SCORE</span>
-            <span class="go-stat-val" id="vic-high">0</span>
-          </div>
+          <div class="go-stat"><span class="go-stat-label">KITES CUT</span><span class="go-stat-val" id="vic-cuts">0</span></div>
+          <div class="go-stat"><span class="go-stat-label">BEST STREAK</span><span class="go-stat-val" id="vic-streak">0</span></div>
+          <div class="go-stat"><span class="go-stat-label">HIGH SCORE</span><span class="go-stat-val" id="vic-high">0</span></div>
         </div>
 
         <div class="vic-actions">
           <button class="btn-primary" id="btn-continue-endless">Continue in Endless</button>
-          <button class="btn-secondary" id="btn-replay-campaign">Replay Campaign</button>
+          <button class="btn-secondary" id="btn-vic-postcard">Save Victory Card</button>
+          <button class="btn-secondary" id="btn-replay-campaign">Replay</button>
           <button class="btn-ghost" id="btn-vic-menu">Menu</button>
         </div>
       </div>
     `;
+  }
 
-    // Bind dynamic refs
-    this.modeCampaignBtn = this.requireEl('mode-campaign-btn') as HTMLButtonElement;
-    this.modeEndlessBtn = this.requireEl('mode-endless-btn') as HTMLButtonElement;
+  private bindDynamicRefs(): void {
+    this.scoreCardEl = this.requireEl('hud-score-card');
     this.scoreEl = this.requireEl('hud-score');
-    this.waveEl = this.requireEl('hud-wave');
+    this.statusEl = this.requireEl('hud-status');
     this.todEl = this.requireEl('hud-tod');
     this.streakBox = this.requireEl('hud-streak');
     this.streakVal = this.requireEl('hud-streak-val');
@@ -454,6 +625,12 @@ export class HUD {
     this.firkiFillEl = this.requireEl('hud-pu-firki-fill');
     this.gustPillEl = this.requireEl('hud-pu-gust');
     this.gustFillEl = this.requireEl('hud-pu-gust-fill');
+    this.eventPillEl = this.requireEl('hud-pu-event');
+    this.assistBtnEl = this.requireEl('hud-assist-btn') as HTMLButtonElement;
+    this.assistTextEl = this.requireEl('hud-assist-text');
+    this.duelStripEl = this.requireEl('hud-duel-strip');
+    this.duelP1El = this.requireEl('hud-duel-p1');
+    this.duelP2El = this.requireEl('hud-duel-p2');
     this.windArrowEl = this.requireEl('hud-wind-arrow');
     this.windSpeedEl = this.requireEl('hud-wind-speed');
     this.windArcEl = document.getElementById('hud-wind-arc') as unknown as SVGCircleElement;
@@ -461,60 +638,125 @@ export class HUD {
     this.tensionPctEl = this.requireEl('hud-tension-pct');
     this.tensionModeEl = this.requireEl('hud-tension-mode');
     this.tensionWrapEl = this.requireEl('hud-tension-wrap');
+    this.p2TensionWrapEl = this.requireEl('hud-p2-tension-wrap');
+    this.p2TensionBarEl = this.requireEl('hud-p2-tension-bar');
+    this.p2TensionPctEl = this.requireEl('hud-p2-tension-pct');
     this.muteBtnHud = this.requireEl('hud-mute-btn') as HTMLButtonElement;
     this.dholBtnHud = this.requireEl('hud-dhol-btn') as HTMLButtonElement;
     this.muteBtnPause = this.requireEl('btn-pause-mute') as HTMLButtonElement;
     this.dholBtnPause = this.requireEl('btn-pause-dhol') as HTMLButtonElement;
     this.announcementEl = this.requireEl('hud-announcement');
     this.touchKheenchBtn = this.requireEl('touch-kheench-btn') as HTMLButtonElement;
+
     this.menuHighScoreEl = this.requireEl('menu-highscore');
+    this.menuModeDescEl = this.requireEl('menu-mode-desc');
     this.menuLoreEl = this.requireEl('menu-lore');
     this.goLoreEl = this.requireEl('go-lore');
+    this.achCountEl = this.requireEl('menu-ach-count');
+  }
 
-    this.menuLoreEl.textContent = this.nextFact();
+  private bindEvents(): void {
+    // Top Game Mode Menu Bar
+    this.menuOverlay.querySelectorAll<HTMLButtonElement>('.mode-tab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset.mode as GameMode;
+        this.setMode(mode);
+        this.callbacks.onModeChange(mode);
+      });
+    });
 
-    // Button listeners
-    this.modeCampaignBtn.addEventListener('click', () => {
-      this.setMode('campaign');
-      this.callbacks.onModeChange('campaign');
-    });
-    this.modeEndlessBtn.addEventListener('click', () => {
-      this.setMode('endless');
-      this.callbacks.onModeChange('endless');
-    });
+    // Menu buttons
     this.requireEl('btn-play').addEventListener('click', () => this.callbacks.onPlay());
-    this.requireEl('btn-open-controls').addEventListener('click', () => this.setControlsOpen(true));
-    this.requireEl('btn-close-controls').addEventListener('click', () => this.setControlsOpen(false));
+    this.requireEl('btn-open-bazaar').addEventListener('click', () => this.setModal('bazaar', true));
+    this.requireEl('btn-open-controls').addEventListener('click', () => this.setModal('controls', true));
+    this.requireEl('btn-menu-settings').addEventListener('click', () => this.setModal('settings', true));
+
+    // Controls modal
+    this.requireEl('btn-close-controls').addEventListener('click', () => this.setModal('controls', false));
     this.requireEl('btn-controls-ready').addEventListener('click', () => {
-      this.setControlsOpen(false);
+      this.setModal('controls', false);
       if (this.activeScreen === 'MENU') {
         this.callbacks.onTutorialConfirm();
       }
     });
 
-    this.requireEl('hud-pause-btn').addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.callbacks.onPauseToggle();
+    // Bazaar modal & loadout selection
+    this.requireEl('btn-close-bazaar').addEventListener('click', () => this.setModal('bazaar', false));
+    this.requireEl('btn-bazaar-done').addEventListener('click', () => this.setModal('bazaar', false));
+    this.bazaarOverlay.querySelectorAll<HTMLButtonElement>('[data-shape]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.currentLoadout = { ...this.currentLoadout, shape: btn.dataset.shape as KiteShapeId };
+        this.syncBazaarSelection();
+        this.callbacks.onLoadoutChange({ ...this.currentLoadout });
+      });
     });
-    this.muteBtnHud.addEventListener('click', (e) => {
+    this.bazaarOverlay.querySelectorAll<HTMLButtonElement>('[data-manjha]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.currentLoadout = { ...this.currentLoadout, manjha: btn.dataset.manjha as ManjhaId };
+        this.syncBazaarSelection();
+        this.callbacks.onLoadoutChange({ ...this.currentLoadout });
+      });
+    });
+    this.syncBazaarSelection();
+
+    // Settings modal & toggles
+    this.requireEl('btn-close-settings').addEventListener('click', () => this.setModal('settings', false));
+    this.requireEl('btn-settings-done').addEventListener('click', () => this.setModal('settings', false));
+    const cbInput = this.requireEl('set-colorblind') as HTMLInputElement;
+    const shakeInput = this.requireEl('set-reduced-shake') as HTMLInputElement;
+    const telInput = this.requireEl('set-telemetry') as HTMLInputElement;
+    cbInput.checked = this.currentSettings.colorblindStrings;
+    shakeInput.checked = this.currentSettings.reducedShake;
+    telInput.checked = this.currentSettings.showTelemetry;
+    const emitSettings = () => {
+      this.currentSettings = {
+        colorblindStrings: cbInput.checked,
+        reducedShake: shakeInput.checked,
+        showTelemetry: telInput.checked,
+      };
+      this.callbacks.onSettingsChange({ ...this.currentSettings });
+    };
+    cbInput.addEventListener('change', emitSettings);
+    shakeInput.addEventListener('change', emitSettings);
+    telInput.addEventListener('change', emitSettings);
+
+    // HUD buttons
+    this.assistBtnEl.addEventListener('click', (e) => {
       e.stopPropagation();
-      this.callbacks.onMuteToggle();
+      this.callbacks.onFirkiAssist();
     });
     this.dholBtnHud.addEventListener('click', (e) => {
       e.stopPropagation();
       this.callbacks.onDholToggle();
     });
+    this.requireEl('hud-settings-btn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.setModal('settings', true);
+    });
+    this.muteBtnHud.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onMuteToggle();
+    });
+    this.requireEl('hud-pause-btn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onPauseToggle();
+    });
 
+    // Pause buttons
     this.requireEl('btn-resume').addEventListener('click', () => this.callbacks.onResume());
-    this.requireEl('btn-pause-controls').addEventListener('click', () => this.setControlsOpen(true));
+    this.requireEl('btn-pause-controls').addEventListener('click', () => this.setModal('controls', true));
+    this.requireEl('btn-pause-settings').addEventListener('click', () => this.setModal('settings', true));
     this.dholBtnPause.addEventListener('click', () => this.callbacks.onDholToggle());
     this.muteBtnPause.addEventListener('click', () => this.callbacks.onMuteToggle());
     this.requireEl('btn-pause-restart').addEventListener('click', () => this.callbacks.onRestart());
     this.requireEl('btn-pause-menu').addEventListener('click', () => this.callbacks.onMainMenu());
 
+    // Game Over & Victory buttons
     this.requireEl('btn-fly-again').addEventListener('click', () => this.callbacks.onRestart());
+    this.requireEl('btn-go-postcard').addEventListener('click', () => this.callbacks.onExportPostcard(false));
     this.requireEl('btn-go-menu').addEventListener('click', () => this.callbacks.onMainMenu());
     this.requireEl('btn-continue-endless').addEventListener('click', () => this.callbacks.onContinueEndless());
+    this.requireEl('btn-vic-postcard').addEventListener('click', () => this.callbacks.onExportPostcard(true));
     this.requireEl('btn-replay-campaign').addEventListener('click', () => this.callbacks.onRestart());
     this.requireEl('btn-vic-menu').addEventListener('click', () => this.callbacks.onMainMenu());
 
@@ -537,46 +779,80 @@ export class HUD {
     this.touchKheenchBtn.addEventListener('pointerleave', stopAndRelease);
   }
 
-  private requireEl(id: string): HTMLElement {
-    const el = document.getElementById(id);
-    if (!el) throw new Error(`Missing required HUD element: #${id}`);
-    return el;
+  private syncBazaarSelection(): void {
+    this.bazaarOverlay.querySelectorAll<HTMLButtonElement>('[data-shape]').forEach((btn) => {
+      btn.classList.toggle('is-selected', btn.dataset.shape === this.currentLoadout.shape);
+    });
+    this.bazaarOverlay.querySelectorAll<HTMLButtonElement>('[data-manjha]').forEach((btn) => {
+      btn.classList.toggle('is-selected', btn.dataset.manjha === this.currentLoadout.manjha);
+    });
   }
 
-  private soundIconSvg(muted: boolean): string {
-    if (muted) {
-      return `
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M11 5L6 9H3v6h3l5 4V5z"></path>
-          <path d="M22 9l-6 6M16 9l6 6"></path>
-        </svg>`;
-    }
-    return `
-      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M11 5L6 9H3v6h3l5 4V5z"></path>
-        <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
-        <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
-      </svg>`;
+  private updateAchievementBadge(): void {
+    this.achCountEl.textContent = `${this.unlockedAchievements.size}/${ACHIEVEMENTS.length}`;
+    this.settingsOverlay.querySelectorAll<HTMLElement>('[data-ach]').forEach((el) => {
+      el.classList.toggle('is-unlocked', this.unlockedAchievements.has(el.dataset.ach as AchievementId));
+    });
+  }
+
+  public showAchievementToast(id: AchievementId): void {
+    this.unlockedAchievements.add(id);
+    this.updateAchievementBadge();
+    const meta = ACHIEVEMENTS.find((a) => a.id === id);
+    if (!meta) return;
+
+    const toast = document.createElement('div');
+    toast.className = 'ach-toast';
+    toast.innerHTML = `<span class="ach-toast-badge">🏆</span><div><strong>${meta.title}</strong><small>${meta.desc}</small></div>`;
+    this.toastRoot.appendChild(toast);
+    window.setTimeout(() => toast.classList.add('is-visible'), 20);
+    window.setTimeout(() => {
+      toast.classList.remove('is-visible');
+      window.setTimeout(() => toast.remove(), 300);
+    }, 3400);
+  }
+
+  private setModal(which: 'controls' | 'bazaar' | 'settings', open: boolean): void {
+    this.controlsOpen = which === 'controls' ? open : false;
+    this.bazaarOpen = which === 'bazaar' ? open : false;
+    this.settingsOpen = which === 'settings' ? open : false;
+
+    this.controlsOverlay.classList.toggle('is-visible', this.controlsOpen);
+    this.bazaarOverlay.classList.toggle('is-visible', this.bazaarOpen);
+    this.settingsOverlay.classList.toggle('is-visible', this.settingsOpen);
+
+    const anyModal = this.controlsOpen || this.bazaarOpen || this.settingsOpen;
+    this.menuOverlay.classList.toggle('is-obscured', anyModal && this.activeScreen === 'MENU');
+    this.pauseOverlay.classList.toggle('is-obscured', anyModal && this.activeScreen === 'PAUSED');
+  }
+
+  public hasModalOpen(): boolean {
+    return this.controlsOpen || this.bazaarOpen || this.settingsOpen;
+  }
+
+  public closeAllModals(): void {
+    this.setModal('controls', false);
   }
 
   public isControlsOpen(): boolean {
-    return this.controlsOpen;
+    return this.hasModalOpen();
   }
 
   public setControlsOpen(open: boolean): void {
-    this.controlsOpen = open;
-    this.controlsOverlay.classList.toggle('is-visible', open);
-    this.menuOverlay.classList.toggle('is-obscured', open && this.activeScreen === 'MENU');
-    this.pauseOverlay.classList.toggle('is-obscured', open && this.activeScreen === 'PAUSED');
+    this.setModal('controls', open);
   }
 
   public openTutorial(): void {
-    this.setControlsOpen(true);
+    this.setModal('controls', true);
   }
 
   public setMode(mode: GameMode): void {
-    this.modeCampaignBtn.classList.toggle('is-selected', mode === 'campaign');
-    this.modeEndlessBtn.classList.toggle('is-selected', mode === 'endless');
+    this.activeMode = mode;
+    const meta = GAME_MODES.find((m) => m.id === mode) ?? GAME_MODES[0];
+    this.menuModeDescEl.textContent = meta.description;
+    this.menuOverlay.querySelectorAll<HTMLButtonElement>('.mode-tab').forEach((btn) => {
+      btn.classList.toggle('is-selected', btn.dataset.mode === mode);
+    });
   }
 
   public setScreen(screen: GameScreen, highScore: number): void {
@@ -594,28 +870,27 @@ export class HUD {
       this.touchKheenchBtn.classList.remove('is-held');
     }
     if (screen !== 'PLAYING' && screen !== 'PAUSED') {
-      this.setControlsOpen(false);
+      this.closeAllModals();
     }
-  }
-
-  public setVictory(data: VictoryData): void {
-    this.requireEl('vic-newbest').hidden = !data.isNewBest;
-    this.requireEl('vic-score').textContent = data.score.toLocaleString();
-    this.requireEl('vic-cuts').textContent = String(data.kitesCut);
-    this.requireEl('vic-streak').textContent = String(data.bestStreak);
-    this.requireEl('vic-high').textContent = data.highScore.toLocaleString();
   }
 
   public setGameOver(data: GameOverData): void {
     const reasonEl = this.requireEl('go-reason');
     const headingEl = this.requireEl('go-heading');
-    if (data.reason === 'tension') {
+    if (data.reason === 'duel2p') {
+      reasonEl.textContent = '2P ROOFTOP DUEL COMPLETE';
+      headingEl.textContent = data.winnerText ?? 'Duel Over!';
+    } else if (data.reason === 'tension') {
       reasonEl.textContent = '100% TENSION OVERLOAD';
       headingEl.textContent = 'Manjha Snapped!';
     } else {
       reasonEl.textContent = 'PENCH LOST';
       headingEl.textContent = 'Dori Cut Free!';
     }
+
+    const rankEl = this.requireEl('go-rank');
+    rankEl.textContent = `RANK ${data.rankGrade}`;
+    rankEl.className = `rank-badge rank-${data.rankGrade.toLowerCase()}`;
 
     this.requireEl('go-newbest').hidden = !data.isNewBest;
     this.requireEl('go-score').textContent = data.score.toLocaleString();
@@ -626,26 +901,40 @@ export class HUD {
     this.goLoreEl.textContent = this.nextFact();
   }
 
+  public setVictory(data: VictoryData): void {
+    const rankEl = this.requireEl('vic-rank');
+    rankEl.textContent = `RANK ${data.rankGrade}`;
+    rankEl.className = `rank-badge rank-${data.rankGrade.toLowerCase()}`;
+
+    this.requireEl('vic-newbest').hidden = !data.isNewBest;
+    this.requireEl('vic-score').textContent = data.score.toLocaleString();
+    this.requireEl('vic-cuts').textContent = String(data.kitesCut);
+    this.requireEl('vic-streak').textContent = String(data.bestStreak);
+    this.requireEl('vic-high').textContent = data.highScore.toLocaleString();
+  }
+
+  private soundIconSvg(muted: boolean): string {
+    if (muted) {
+      return `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H3v6h3l5 4V5z"></path><path d="M22 9l-6 6M16 9l6 6"></path></svg>`;
+    }
+    return `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H3v6h3l5 4V5z"></path><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>`;
+  }
+
   private dholIconSvg(enabled: boolean): string {
     if (!enabled) {
-      return `
-        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-          <ellipse cx="12" cy="12" rx="7" ry="4.5" opacity="0.45"></ellipse>
-          <path d="M5 5l14 14"></path>
-        </svg>`;
+      return `<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><ellipse cx="12" cy="12" rx="7" ry="4.5" opacity="0.45"></ellipse><path d="M5 5l14 14"></path></svg>`;
     }
-    return `
-      <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <ellipse cx="12" cy="7.5" rx="7" ry="2.8"></ellipse>
-        <path d="M5 7.5v8.8c0 1.6 3.1 2.9 7 2.9s7-1.3 7-2.9V7.5"></path>
-        <path d="M7.5 9.8l4.5 6.8 4.5-6.8"></path>
-      </svg>`;
+    return `<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="7.5" rx="7" ry="2.8"></ellipse><path d="M5 7.5v8.8c0 1.6 3.1 2.9 7 2.9s7-1.3 7-2.9V7.5"></path><path d="M7.5 9.8l4.5 6.8 4.5-6.8"></path></svg>`;
+  }
+
+  private gearIconSvg(): string {
+    return `<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>`;
   }
 
   public setTouchMode(isTouch: boolean): void {
     const hintEl = document.getElementById('hud-tension-hint');
     if (hintEl && isTouch) {
-      hintEl.innerHTML = 'Drag sky to steer · Hold <strong>KHEENCH</strong> button to Cut · Release to Cool';
+      hintEl.innerHTML = 'Drag sky to steer · Hold <strong>KHEENCH</strong> button · Tap ⚡ Assist';
     }
   }
 
@@ -680,27 +969,56 @@ export class HUD {
       }
     }
 
-    this.scoreEl.textContent = data.score.toLocaleString();
-    this.waveEl.textContent = data.statusLabel;
+    const isDuel = data.mode === 'duel2p';
+    this.scoreCardEl.hidden = isDuel;
+    this.duelStripEl.hidden = !isDuel;
+    this.p2TensionWrapEl.hidden = !isDuel;
+
+    if (isDuel) {
+      this.duelP1El.textContent = `P1: ${data.p1Wins}/3`;
+      this.duelP2El.textContent = `P2: ${data.p2Wins}/3`;
+      const p2Pct = Math.round(data.p2Tension);
+      this.p2TensionBarEl.style.width = `${p2Pct}%`;
+      this.p2TensionPctEl.textContent = `${p2Pct}%`;
+    } else {
+      this.scoreEl.textContent = data.score.toLocaleString();
+    }
+
+    this.statusEl.textContent = data.statusLabel;
     this.todEl.textContent = data.timeOfDayLabel;
     this.todEl.dataset.phase = data.timeOfDayLabel;
 
-    // Active power-up countdown badges
-    if (data.unbreakableRatio > 0) {
-      this.firkiPillEl.dataset.active = 'true';
-      this.firkiFillEl.style.width = `${Math.round(data.unbreakableRatio * 100)}%`;
+    // Firki Holder Assist button state
+    if (data.firkiAssistActive) {
+      this.assistBtnEl.classList.add('is-active');
+      this.assistBtnEl.disabled = true;
+      this.assistTextEl.textContent = '★';
+    } else if (data.firkiAssistCooldown > 0) {
+      this.assistBtnEl.classList.remove('is-active');
+      this.assistBtnEl.disabled = true;
+      this.assistTextEl.textContent = `${Math.ceil(data.firkiAssistCooldown)}`;
     } else {
-      this.firkiPillEl.dataset.active = 'false';
+      this.assistBtnEl.classList.remove('is-active');
+      this.assistBtnEl.disabled = false;
+      this.assistTextEl.textContent = '⚡';
     }
-    if (data.windBoostRatio > 0) {
-      this.gustPillEl.dataset.active = 'true';
-      this.gustFillEl.style.width = `${Math.round(data.windBoostRatio * 100)}%`;
+
+    // Active power-up & mini-event pills
+    this.firkiPillEl.dataset.active = data.unbreakableRatio > 0 ? 'true' : 'false';
+    if (data.unbreakableRatio > 0) this.firkiFillEl.style.width = `${Math.round(data.unbreakableRatio * 100)}%`;
+
+    this.gustPillEl.dataset.active = data.windBoostRatio > 0 ? 'true' : 'false';
+    if (data.windBoostRatio > 0) this.gustFillEl.style.width = `${Math.round(data.windBoostRatio * 100)}%`;
+
+    if (data.miniEventLabel) {
+      this.eventPillEl.dataset.active = 'true';
+      this.eventPillEl.textContent = data.miniEventLabel;
     } else {
-      this.gustPillEl.dataset.active = 'false';
+      this.eventPillEl.dataset.active = 'false';
     }
 
     // Cut Streak indicator
-    if (data.streak >= 2) {
+    if (!isDuel && data.streak >= 2) {
       this.streakBox.dataset.active = 'true';
       this.streakVal.textContent = `×${data.streak}`;
       this.streakFill.style.width = `${Math.round(data.streakTimerRatio * 100)}%`;
@@ -719,7 +1037,7 @@ export class HUD {
     this.windArcEl.style.strokeDasharray = `${circ.toFixed(1)}`;
     this.windArcEl.style.strokeDashoffset = `${((1 - progress) * circ).toFixed(1)}`;
 
-    // Tension meter
+    // Player 1 Tension meter
     const pct = Math.round(data.tension);
     this.tensionBarEl.style.width = `${pct}%`;
     this.tensionPctEl.textContent = `${pct}%`;
@@ -735,10 +1053,11 @@ export class HUD {
       this.tensionModeEl.textContent = data.isKheench ? 'OVERLOAD · RELEASE!' : 'WARNING · COOLING';
     } else if (data.isKheench) {
       this.tensionWrapEl.dataset.state = 'kheench';
-      this.tensionModeEl.textContent = data.windBoostRatio > 0 ? 'KHEENCH · WIND BOOST!' : 'KHEENCH · PULLING';
+      this.tensionModeEl.textContent =
+        data.firkiAssistActive ? 'FIRKI ASSIST · TURBO!' : data.windBoostRatio > 0 ? 'KHEENCH · WIND BOOST!' : 'KHEENCH · PULLING';
     } else {
       this.tensionWrapEl.dataset.state = 'dheel';
-      this.tensionModeEl.textContent = data.windBoostRatio > 0 ? 'DHEEL · GUST BOOST' : 'DHEEL · SLACK';
+      this.tensionModeEl.textContent = isDuel ? 'P1 · WASD + SPACE' : 'DHEEL · SLACK';
     }
 
     this.setMuted(data.muted);
