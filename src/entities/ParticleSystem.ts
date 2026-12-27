@@ -35,6 +35,16 @@ interface Confetti {
   maxLife: number;
   color: string;
   flipPhase: number;
+  shape: 'rect' | 'diamond' | 'ribbon';
+}
+
+interface Shockwave {
+  x: number;
+  y: number;
+  life: number;
+  maxLife: number;
+  maxRadius: number;
+  color: string;
 }
 
 interface Feather {
@@ -93,6 +103,7 @@ export class ParticleSystem {
   private confetti: Confetti[] = [];
   private feathers: Feather[] = [];
   private banners: FloatingBanner[] = [];
+  private shockwaves: Shockwave[] = [];
   private windStreaks: WindStreak[] = [];
   private lanterns: SkyLantern[] = [];
   private width = 1280;
@@ -124,54 +135,93 @@ export class ParticleSystem {
     this.confetti.length = 0;
     this.feathers.length = 0;
     this.banners.length = 0;
+    this.shockwaves.length = 0;
   }
 
-  /** Emits sharp metallic sparks at a Pench string crossing point. */
-  public emitClashSparks(x: number, y: number, winning: boolean, count = 6): void {
+  /** Emits incandescent golden-orange sparks at a Pench string crossing point. */
+  public emitClashSparks(x: number, y: number, winning: boolean, count = 6, intensity = 0.5): void {
+    const power = Math.min(1, Math.max(0, intensity));
+    const palette = winning
+      ? ['#ffffff', '#fef9c3', '#fde047', '#fbbf24', '#f97316', '#ea580c']
+      : ['#ffffff', '#fecaca', '#fb7185', '#ef4444', '#f97316'];
+
     for (let i = 0; i < count; i++) {
       const ang = Math.random() * Math.PI * 2;
-      const speed = 75 + Math.random() * 220;
-      const palette = winning
-        ? ['#ffffff', '#fef08a', '#fbbf24', '#f97316']
-        : ['#fecaca', '#fb7185', '#ef4444', '#fb923c'];
+      const speed = (105 + power * 140) + Math.random() * (240 + power * 160);
       this.sparks.push({
-        x,
-        y,
+        x: x + (Math.random() - 0.5) * 3,
+        y: y + (Math.random() - 0.5) * 3,
         vx: Math.cos(ang) * speed,
-        vy: Math.sin(ang) * speed - 35,
+        vy: Math.sin(ang) * speed - (40 + power * 45),
         life: 0,
-        maxLife: 0.18 + Math.random() * 0.24,
-        size: 1.8 + Math.random() * 2.8,
+        maxLife: 0.16 + Math.random() * (0.24 + power * 0.12),
+        size: 1.9 + Math.random() * (2.6 + power * 1.4),
         color: palette[Math.floor(Math.random() * palette.length)],
       });
     }
   }
 
-  /** Huge celebratory confetti + sparkle burst when a kite is cut! */
+  /** Spits subtle hot warning sparks off the player's string when Tension exceeds 80%. */
+  public emitOverheatSpark(x: number, y: number): void {
+    const ang = -Math.PI * 0.5 + (Math.random() - 0.5) * Math.PI * 1.6;
+    const speed = 45 + Math.random() * 115;
+    const palette = ['#ffffff', '#fecaca', '#ff3b5c', '#ef4444', '#fb923c'];
+    this.sparks.push({
+      x,
+      y,
+      vx: Math.cos(ang) * speed,
+      vy: Math.sin(ang) * speed,
+      life: 0,
+      maxLife: 0.16 + Math.random() * 0.18,
+      size: 1.6 + Math.random() * 2.0,
+      color: palette[Math.floor(Math.random() * palette.length)],
+    });
+  }
+
+  /** Emits an expanding shockwave ring right at a string snap/cut point. */
+  public emitShockwave(x: number, y: number, color = '#fde047', maxRadius = 86): void {
+    this.shockwaves.push({
+      x,
+      y,
+      life: 0,
+      maxLife: 0.36,
+      maxRadius,
+      color,
+    });
+  }
+
+  /** Huge celebratory confetti + ribbon streamer + sparkle burst when a kite is cut! */
   public emitCutCelebration(x: number, y: number, isBoss: boolean): void {
-    const confettiCount = isBoss ? 68 : 38;
+    const confettiCount = isBoss ? 86 : 52;
+    const shapes: Confetti['shape'][] = ['rect', 'diamond', 'ribbon'];
     for (let i = 0; i < confettiCount; i++) {
       const ang = Math.random() * Math.PI * 2;
-      const speed = 80 + Math.random() * (isBoss ? 340 : 250);
+      const speed = 95 + Math.random() * (isBoss ? 390 : 295);
+      const shape = shapes[i % 5 === 0 ? 2 : i % 2];
       this.confetti.push({
         x,
         y,
         vx: Math.cos(ang) * speed,
-        vy: Math.sin(ang) * speed - (60 + Math.random() * 120),
+        vy: Math.sin(ang) * speed - (80 + Math.random() * 145),
         rot: Math.random() * Math.PI * 2,
-        rotSpeed: (Math.random() - 0.5) * 14,
-        w: 5 + Math.random() * 6,
-        h: 3 + Math.random() * 4,
+        rotSpeed: (Math.random() - 0.5) * (shape === 'ribbon' ? 10 : 15),
+        w: shape === 'ribbon' ? 13 + Math.random() * 9 : 6 + Math.random() * 6,
+        h: shape === 'ribbon' ? 2.6 : 4 + Math.random() * 4,
         life: 0,
-        maxLife: 1.2 + Math.random() * 1.1,
-        color: isBoss && Math.random() < 0.55
-          ? (Math.random() < 0.5 ? '#fde047' : '#f59e0b')
-          : CONFETTI_COLORS[Math.floor(Math.random() * CONFETTI_COLORS.length)],
+        maxLife: 1.35 + Math.random() * 1.25,
+        color:
+          isBoss && Math.random() < 0.55
+            ? Math.random() < 0.5
+              ? '#fde047'
+              : '#f59e0b'
+            : CONFETTI_COLORS[Math.floor(Math.random() * CONFETTI_COLORS.length)],
         flipPhase: Math.random() * Math.PI * 2,
+        shape,
       });
     }
 
-    this.emitClashSparks(x, y, true, isBoss ? 26 : 16);
+    this.emitShockwave(x, y, isBoss ? '#fde047' : '#fff8e1', isBoss ? 128 : 88);
+    this.emitClashSparks(x, y, true, isBoss ? 34 : 22, 1.0);
   }
 
   /** Loose drifting feathers when a kite strikes a bird flock. */
@@ -247,6 +297,15 @@ export class ParticleSystem {
       l.x += (wind.vector.x * 0.2 + Math.sin(l.phase) * 9) * dt;
       if (l.y < -40 || l.x < -40 || l.x > this.width + 40) {
         this.lanterns.splice(i, 1);
+      }
+    }
+
+    // Shockwave rings
+    for (let i = this.shockwaves.length - 1; i >= 0; i--) {
+      const sw = this.shockwaves[i];
+      sw.life += dt;
+      if (sw.life >= sw.maxLife) {
+        this.shockwaves.splice(i, 1);
       }
     }
 
@@ -375,7 +434,7 @@ export class ParticleSystem {
       ctx.restore();
     }
 
-    // Confetti
+    // Confetti (kite paper rectangles, diamonds & fluttering ribbons)
     for (const c of this.confetti) {
       const alpha = Math.max(0, 1 - Math.pow(c.life / c.maxLife, 1.8));
       ctx.save();
@@ -384,11 +443,36 @@ export class ParticleSystem {
       ctx.rotate(c.rot);
       ctx.scale(1, Math.cos(c.flipPhase));
       ctx.fillStyle = c.color;
-      ctx.fillRect(-c.w * 0.5, -c.h * 0.5, c.w, c.h);
+      if (c.shape === 'diamond') {
+        ctx.beginPath();
+        ctx.moveTo(0, -c.h * 0.85);
+        ctx.lineTo(c.w * 0.6, 0);
+        ctx.lineTo(0, c.h * 0.85);
+        ctx.lineTo(-c.w * 0.6, 0);
+        ctx.closePath();
+        ctx.fill();
+      } else {
+        ctx.fillRect(-c.w * 0.5, -c.h * 0.5, c.w, c.h);
+      }
       ctx.restore();
     }
 
-    // Sparks (glowing streaks)
+    // Expanding shockwave rings on cuts/snaps
+    for (const sw of this.shockwaves) {
+      const t = sw.life / sw.maxLife;
+      const easeOut = 1 - Math.pow(1 - t, 3);
+      const r = 6 + easeOut * sw.maxRadius;
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, (1 - t) * 0.9);
+      ctx.strokeStyle = sw.color;
+      ctx.lineWidth = Math.max(1.2, (1 - t) * 6.5);
+      ctx.beginPath();
+      ctx.arc(sw.x, sw.y, r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Sparks (incandescent streaks + hot core flare)
     ctx.lineCap = 'round';
     for (const sp of this.sparks) {
       const alpha = Math.max(0, 1 - sp.life / sp.maxLife);
@@ -397,8 +481,13 @@ export class ParticleSystem {
       ctx.lineWidth = sp.size;
       ctx.beginPath();
       ctx.moveTo(sp.x, sp.y);
-      ctx.lineTo(sp.x - sp.vx * 0.032, sp.y - sp.vy * 0.032);
+      ctx.lineTo(sp.x - sp.vx * 0.042, sp.y - sp.vy * 0.042);
       ctx.stroke();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, sp.size * 0.42, 0, Math.PI * 2);
+      ctx.fill();
     }
     ctx.globalAlpha = 1;
 

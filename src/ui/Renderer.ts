@@ -62,6 +62,7 @@ export interface RenderState {
   particles: ParticleSystem;
   shakeX: number;
   shakeY: number;
+  cameraZoom: number;
   activeClashes: { point: Vec2; winning: boolean; intensity: number }[];
   pointerPos: Vec2 | null;
   showReticle: boolean;
@@ -259,11 +260,17 @@ export class Renderer {
   }
 
   public render(ctx: CanvasRenderingContext2D, state: RenderState): void {
-    const { width, height, shakeX, shakeY } = state;
+    const { width, height, shakeX, shakeY, cameraZoom } = state;
 
     ctx.save();
-    // Apply subtle micro screen shake during Pench cuts & snaps.
-    ctx.translate(shakeX, shakeY);
+    // Apply subtle micro screen shake + impact punch zoom during Pench cuts & snaps.
+    if (cameraZoom > 1.0005) {
+      ctx.translate(width * 0.5 + shakeX, height * 0.5 + shakeY);
+      ctx.scale(cameraZoom, cameraZoom);
+      ctx.translate(-width * 0.5, -height * 0.5);
+    } else {
+      ctx.translate(shakeX, shakeY);
+    }
 
     this.drawSky(ctx, state);
     this.drawSun(ctx, state);
@@ -325,8 +332,8 @@ export class Renderer {
 
     ctx.restore();
 
-    // Screen-edge diegetic tension vignette when player is dangerously close to snapping
-    if (state.isPlaying && state.player && state.player.state === 'active' && state.player.tension > 72) {
+    // Screen-edge diegetic tension vignette when player exceeds 80% warning threshold
+    if (state.isPlaying && state.player && state.player.state === 'active' && state.player.tension > 80) {
       this.drawTensionVignette(ctx, width, height, state.player.tension, state.time);
     }
   }
@@ -723,23 +730,45 @@ export class Renderer {
     const tensionNorm = kite.tension / 100;
 
     if (isPlayer) {
-      if (kite.isKheench) {
-        // Golden glow escalating to hot crimson pulse near snap!
-        const danger = clamp((tensionNorm - 0.72) / 0.28, 0, 1);
-        const pulse = 0.8 + 0.2 * Math.sin(time * (danger > 0.2 ? 26 : 14));
-        const glowColor =
-          danger > 0.05
-            ? `rgba(${Math.round(lerp(251, 244, danger))}, ${Math.round(lerp(191, 63, danger))}, ${Math.round(lerp(36, 74, danger))}, ${0.72 * pulse})`
-            : 'rgba(251, 191, 36, 0.72)';
-
+      const isDanger = tensionNorm > 0.8;
+      if (isDanger) {
+        // Flashing red warning strobe above 80% tension (even while cooling down!).
+        const flash = 0.5 + 0.5 * Math.sin(time * 28);
+        const strobe = flash > 0.45 ? 1 : 0.25;
         buildPath();
-        ctx.strokeStyle = glowColor;
-        ctx.lineWidth = 5.5 + tensionNorm * 3.5;
+        ctx.strokeStyle = `rgba(239, 68, 68, ${0.5 + 0.45 * strobe})`;
+        ctx.lineWidth = 7.2 + tensionNorm * 4.5 + flash * 2.5;
         ctx.stroke();
 
         buildPath();
-        ctx.strokeStyle = danger > 0.65 ? '#ffe4e6' : '#fffdf0';
-        ctx.lineWidth = 2.1;
+        ctx.strokeStyle = `rgba(255, 45, 75, ${0.75 + 0.25 * flash})`;
+        ctx.lineWidth = 3.8 + flash * 1.4;
+        ctx.stroke();
+
+        buildPath();
+        ctx.strokeStyle = flash > 0.5 ? '#ffffff' : '#fecaca';
+        ctx.lineWidth = 1.9;
+        ctx.stroke();
+      } else if (kite.isKheench || tensionNorm > 0.22) {
+        // Progressive golden glow intensifies smoothly as Tension climbs toward 80%.
+        const charge = clamp(tensionNorm / 0.8, 0, 1);
+        const heatAlpha = kite.isKheench ? 0.55 + charge * 0.36 : charge * 0.52;
+        const g = Math.round(lerp(205, 138, charge * charge));
+        const b = Math.round(lerp(56, 20, charge));
+
+        buildPath();
+        ctx.strokeStyle = `rgba(255, ${g}, ${b}, ${heatAlpha * 0.52})`;
+        ctx.lineWidth = 6.2 + charge * 6.0;
+        ctx.stroke();
+
+        buildPath();
+        ctx.strokeStyle = `rgba(253, ${Math.round(lerp(224, 170, charge))}, ${Math.round(lerp(71, 36, charge))}, ${Math.min(0.95, heatAlpha + 0.16)})`;
+        ctx.lineWidth = 3.0 + charge * 2.0;
+        ctx.stroke();
+
+        buildPath();
+        ctx.strokeStyle = '#fffef5';
+        ctx.lineWidth = 1.85 + charge * 0.5;
         ctx.stroke();
       } else {
         // Relaxed Dheel string — subtle crisp ivory thread
@@ -749,7 +778,7 @@ export class Renderer {
         ctx.stroke();
 
         buildPath();
-        ctx.strokeStyle = 'rgba(255, 250, 235, 0.84)';
+        ctx.strokeStyle = 'rgba(255, 250, 235, 0.86)';
         ctx.lineWidth = 1.45;
         ctx.stroke();
       }
@@ -995,21 +1024,60 @@ export class Renderer {
   }
 
   private drawCutKite(ctx: CanvasRenderingContext2D, kite: Kite): void {
-    // Draw dangling severed manjha stub first
+    // 1. Draw lower snapped string recoiling down toward the rooftop flyer
+    if (kite.anchorRecoilStub.length > 1) {
+      const recoilAlpha = clamp(1 - kite.cutTimer * 0.85, 0, 1);
+      if (recoilAlpha > 0.02) {
+        ctx.save();
+        ctx.globalAlpha = recoilAlpha * 0.85;
+        ctx.strokeStyle = kite.kind === 'player' ? '#fecaca' : 'rgba(255, 240, 214, 0.8)';
+        ctx.lineWidth = 1.65;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(kite.anchorRecoilStub[0].x, kite.anchorRecoilStub[0].y);
+        for (let i = 1; i < kite.anchorRecoilStub.length - 1; i++) {
+          const xc = (kite.anchorRecoilStub[i].x + kite.anchorRecoilStub[i + 1].x) * 0.5;
+          const yc = (kite.anchorRecoilStub[i].y + kite.anchorRecoilStub[i + 1].y) * 0.5;
+          ctx.quadraticCurveTo(kite.anchorRecoilStub[i].x, kite.anchorRecoilStub[i].y, xc, yc);
+        }
+        const last = kite.anchorRecoilStub[kite.anchorRecoilStub.length - 1];
+        ctx.lineTo(last.x, last.y);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // 2. Draw long fluttering severed manjha trailing smoothly behind the tumbling kite
     if (kite.severedStub.length > 1) {
       ctx.save();
-      ctx.globalAlpha = kite.alpha * 0.85;
-      ctx.strokeStyle = kite.kind === 'player' ? '#fef08a' : '#fff7ed';
-      ctx.lineWidth = 1.4;
+      ctx.globalAlpha = kite.alpha * 0.92;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      ctx.strokeStyle = kite.kind === 'player' ? 'rgba(254, 240, 138, 0.4)' : 'rgba(255, 247, 237, 0.35)';
+      ctx.lineWidth = 3.2;
       ctx.beginPath();
       ctx.moveTo(kite.severedStub[0].x, kite.severedStub[0].y);
-      for (let i = 1; i < kite.severedStub.length; i++) {
-        ctx.lineTo(kite.severedStub[i].x, kite.severedStub[i].y);
+      for (let i = 1; i < kite.severedStub.length - 1; i++) {
+        const xc = (kite.severedStub[i].x + kite.severedStub[i + 1].x) * 0.5;
+        const yc = (kite.severedStub[i].y + kite.severedStub[i + 1].y) * 0.5;
+        ctx.quadraticCurveTo(kite.severedStub[i].x, kite.severedStub[i].y, xc, yc);
       }
+      const last = kite.severedStub[kite.severedStub.length - 1];
+      ctx.lineTo(last.x, last.y);
+      ctx.stroke();
+
+      ctx.strokeStyle = kite.kind === 'player' ? '#fef08a' : '#fffdf4';
+      ctx.lineWidth = 1.5;
       ctx.stroke();
       ctx.restore();
     }
+
+    // 3. Draw kite gently scaled down as it tumbles away into the sky
+    const savedSize = kite.size;
+    kite.size = savedSize * kite.cutScale;
     this.drawKite(ctx, kite, 0);
+    kite.size = savedSize;
   }
 
   private drawVerletTail(
@@ -1096,15 +1164,17 @@ export class Renderer {
     intensity: number,
     time: number
   ): void {
-    const r = 18 + Math.sin(time * 36) * 4 + intensity * 12;
+    const r = 22 + Math.sin(time * 42) * 5 + intensity * 16;
     const grad = ctx.createRadialGradient(point.x, point.y, 1, point.x, point.y, r);
     if (winning) {
-      grad.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
-      grad.addColorStop(0.35, 'rgba(253, 224, 71, 0.72)');
-      grad.addColorStop(1, 'rgba(245, 158, 11, 0)');
+      grad.addColorStop(0, 'rgba(255, 255, 255, 1)');
+      grad.addColorStop(0.28, 'rgba(254, 240, 138, 0.9)');
+      grad.addColorStop(0.58, 'rgba(249, 115, 22, 0.56)');
+      grad.addColorStop(1, 'rgba(234, 88, 12, 0)');
     } else {
-      grad.addColorStop(0, 'rgba(255, 228, 230, 0.92)');
-      grad.addColorStop(0.4, 'rgba(244, 63, 94, 0.7)');
+      grad.addColorStop(0, 'rgba(255, 241, 242, 0.98)');
+      grad.addColorStop(0.32, 'rgba(251, 113, 133, 0.85)');
+      grad.addColorStop(0.62, 'rgba(225, 29, 72, 0.48)');
       grad.addColorStop(1, 'rgba(225, 29, 72, 0)');
     }
     ctx.save();
@@ -1112,6 +1182,20 @@ export class Renderer {
     ctx.beginPath();
     ctx.arc(point.x, point.y, r, 0, Math.PI * 2);
     ctx.fill();
+
+    // Crisp hot 4-point starburst flash right at the grinding intersection
+    ctx.translate(point.x, point.y);
+    ctx.rotate(time * 18);
+    const ray = 9 + intensity * 11;
+    ctx.strokeStyle = winning ? 'rgba(255, 253, 232, 0.94)' : 'rgba(255, 228, 230, 0.9)';
+    ctx.lineWidth = 2.1;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-ray, 0);
+    ctx.lineTo(ray, 0);
+    ctx.moveTo(0, -ray);
+    ctx.lineTo(0, ray);
+    ctx.stroke();
     ctx.restore();
   }
 
@@ -1120,7 +1204,7 @@ export class Renderer {
     ctx.translate(pos.x, pos.y);
     const r = player.isKheench ? 10 + Math.sin(time * 18) * 1.2 : 14;
     ctx.strokeStyle = player.isKheench
-      ? (player.tension > 78 ? 'rgba(251, 113, 133, 0.85)' : 'rgba(253, 224, 71, 0.85)')
+      ? (player.tension > 80 ? 'rgba(251, 113, 133, 0.92)' : 'rgba(253, 224, 71, 0.85)')
       : 'rgba(255, 248, 225, 0.36)';
     ctx.lineWidth = player.isKheench ? 2.0 : 1.3;
     ctx.beginPath();
@@ -1141,14 +1225,15 @@ export class Renderer {
     tension: number,
     time: number
   ): void {
-    const danger = clamp((tension - 72) / 28, 0, 1);
-    const pulse = 0.6 + 0.4 * Math.sin(time * (10 + danger * 16));
-    const alpha = danger * 0.44 * pulse;
+    const danger = clamp((tension - 80) / 20, 0, 1);
+    if (danger <= 0) return;
+    const pulse = 0.5 + 0.5 * Math.sin(time * (16 + danger * 18));
+    const alpha = (0.18 + danger * 0.36) * (0.45 + 0.55 * pulse);
 
     const grad = ctx.createRadialGradient(
       width * 0.5,
       height * 0.5,
-      Math.min(width, height) * 0.32,
+      Math.min(width, height) * 0.30,
       width * 0.5,
       height * 0.5,
       Math.max(width, height) * 0.68

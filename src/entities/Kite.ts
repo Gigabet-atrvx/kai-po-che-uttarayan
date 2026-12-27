@@ -136,8 +136,12 @@ export class Kite {
 
   /** String polyline sampled from genuine catenary math (anchor -> knot). */
   public stringPoints: Vec2[] = [];
-  /** Short fluttering severed manjha stub shown after a kite is cut free. */
+  /** Trailing Verlet snapped manjha fluttering behind a cut kite. */
   public severedStub: VerletNode[] = [];
+  public severedStubSegLen = 11;
+  /** Recoiling lower string stub still attached to the rooftop flyer after a cut. */
+  public anchorRecoilStub: VerletNode[] = [];
+  public anchorRecoilSegLen = 10;
 
   /** Primary Verlet ribbon tail (and secondary forked tail for Boss). */
   public tailNodes: VerletNode[] = [];
@@ -157,6 +161,7 @@ export class Kite {
   /** Cut-free tumbling animation state. */
   public cutTimer = 0;
   public cutSpin = 0;
+  public cutScale = 1;
   public cutBySelfSnap = false;
 
   /** Unique phase & AI timers. */
@@ -263,28 +268,104 @@ export class Kite {
     return this.size * 0.72;
   }
 
-  /** Converts this kite from active duel into tumbling cut-free flight. */
-  public cutFree(wind: WindState, selfSnap = false, cutOrigin?: Vec2): void {
+  /** Converts this kite from active duel into tumbling cut-free flight with real trailing snapped manjha. */
+  public cutFree(wind: WindState, selfSnap = false, cutOrigin?: Vec2, cutSegIndex?: number): void {
     if (this.state === 'cut') return;
     this.state = 'cut';
     this.isKheench = false;
     this.cutBySelfSnap = selfSnap;
     this.cutTimer = 0;
-    this.cutSpin = (wind.vector.x >= 0 ? 1 : -1) * (3.2 + Math.random() * 2.2);
-    this.vel.x += wind.vector.x * 0.8 + (Math.random() - 0.5) * 80;
-    this.vel.y -= 75 + Math.random() * 55;
+    this.cutScale = 1;
+    const windDir = wind.vector.x >= 0 ? 1 : -1;
+    this.cutSpin = windDir * (3.8 + Math.random() * 2.8);
+    // Dramatic initial snap kick upward & downwind like a kite suddenly losing tether tension.
+    this.vel.x += wind.vector.x * 1.15 + windDir * (45 + Math.random() * 65);
+    this.vel.y -= 110 + Math.random() * 70;
 
-    // Seed a fluttering cut manjha stub dangling from the knot.
     const knot = this.getStringKnot();
+    const pts = this.stringPoints;
+
+    // 1. Upper snapped string trailing behind the cut kite, seeded directly along its live curve.
     this.severedStub = [];
-    const stubLen = 9;
-    const dx = cutOrigin ? (cutOrigin.x - knot.x) / stubLen : 0;
-    const dy = cutOrigin ? (cutOrigin.y - knot.y) / stubLen : 8;
-    for (let i = 0; i < stubLen; i++) {
-      const px = knot.x + dx * i * 0.65;
-      const py = knot.y + dy * i * 0.65;
-      this.severedStub.push({ x: px, y: py, oldX: px, oldY: py });
+    if (pts.length >= 4) {
+      const splitIdx = clamp(
+        cutSegIndex ?? Math.floor(pts.length * 0.42),
+        1,
+        pts.length - 2
+      );
+      // Sample from kite knot (end of polyline) back toward the snap point.
+      const upperPoints: Vec2[] = [];
+      for (let i = pts.length - 1; i >= splitIdx; i--) {
+        upperPoints.push({ x: pts[i].x, y: pts[i].y });
+      }
+      if (cutOrigin) {
+        upperPoints.push({ x: cutOrigin.x, y: cutOrigin.y });
+      }
+
+      // Limit node count while preserving long expressive trailing string length (up to ~240px).
+      const maxNodes = 16;
+      const step = Math.max(1, (upperPoints.length - 1) / (maxNodes - 1));
+      let totalLen = 0;
+      for (let i = 0; i < Math.min(maxNodes, upperPoints.length); i++) {
+        const idx = Math.min(upperPoints.length - 1, Math.round(i * step));
+        const p = upperPoints[idx];
+        const recoil = i / Math.max(1, maxNodes - 1);
+        this.severedStub.push({
+          x: p.x,
+          y: p.y,
+          oldX: p.x - wind.vector.x * 0.015 * recoil,
+          oldY: p.y + 1.5 * recoil,
+        });
+        if (i > 0) {
+          const prev = this.severedStub[i - 1];
+          totalLen += Math.hypot(p.x - prev.x, p.y - prev.y);
+        }
+      }
+      const segs = Math.max(1, this.severedStub.length - 1);
+      this.severedStubSegLen = clamp(totalLen / segs, 9, 17);
+
+      // 2. Lower snapped stub recoiling gracefully down toward the rooftop flyer!
+      this.anchorRecoilStub = [];
+      const lowerPoints: Vec2[] = [];
+      for (let i = 0; i <= Math.min(splitIdx, pts.length - 1); i++) {
+        lowerPoints.push({ x: pts[i].x, y: pts[i].y });
+      }
+      if (cutOrigin && lowerPoints.length > 0) {
+        lowerPoints.push({ x: cutOrigin.x, y: cutOrigin.y });
+      }
+      if (lowerPoints.length >= 2) {
+        const maxLower = 10;
+        const lStep = Math.max(1, (lowerPoints.length - 1) / (maxLower - 1));
+        let lowerLen = 0;
+        for (let i = 0; i < Math.min(maxLower, lowerPoints.length); i++) {
+          const idx = Math.min(lowerPoints.length - 1, Math.round(i * lStep));
+          const p = lowerPoints[idx];
+          const whip = i / Math.max(1, maxLower - 1);
+          this.anchorRecoilStub.push({
+            x: p.x,
+            y: p.y,
+            oldX: p.x + windDir * 2.2 * whip,
+            oldY: p.y - 4.2 * whip,
+          });
+          if (i > 0) {
+            const prev = this.anchorRecoilStub[i - 1];
+            lowerLen += Math.hypot(p.x - prev.x, p.y - prev.y);
+          }
+        }
+        this.anchorRecoilSegLen = clamp(lowerLen / Math.max(1, this.anchorRecoilStub.length - 1), 8, 16);
+      }
+    } else {
+      const stubLen = 14;
+      const dx = cutOrigin ? (cutOrigin.x - knot.x) / stubLen : -windDir * 7;
+      const dy = cutOrigin ? (cutOrigin.y - knot.y) / stubLen : 10;
+      for (let i = 0; i < stubLen; i++) {
+        const px = knot.x + dx * i;
+        const py = knot.y + dy * i;
+        this.severedStub.push({ x: px, y: py, oldX: px, oldY: py });
+      }
+      this.severedStubSegLen = 12;
     }
+
     this.stringPoints = [];
   }
 
@@ -315,13 +396,23 @@ export class Kite {
 
     if (this.state === 'cut') {
       this.cutTimer += dt;
-      // Cut kite tumbles helplessly downwind and drifts skyward/outward.
-      this.vel.x = lerp(this.vel.x, wind.vector.x * 2.15 + Math.sin(time * 3.5 + this.phase) * 75, dt * 1.4);
-      this.vel.y = lerp(this.vel.y, wind.vector.y * 0.9 - 22 + Math.cos(time * 2.8 + this.phase) * 65, dt * 1.1);
+      // Realistic tumbling patang aerodynamics: alternating roll surges, sideways leaf-slip & wind carry.
+      const flutter = Math.sin(this.cutTimer * 5.2 + this.phase);
+      const liftPulse = Math.cos(this.cutTimer * 3.7 + this.phase * 1.4);
+      const targetVx = wind.vector.x * 2.35 + flutter * 92;
+      const targetVy = wind.vector.y * 0.82 + 26 + liftPulse * 88;
+      this.vel.x = lerp(this.vel.x, targetVx, 1 - Math.exp(-dt * 1.65));
+      this.vel.y = lerp(this.vel.y, targetVy, 1 - Math.exp(-dt * 1.35));
       this.pos.x += this.vel.x * dt;
       this.pos.y += this.vel.y * dt;
-      this.angle += this.cutSpin * dt;
-      this.alpha = clamp(1 - Math.max(0, this.cutTimer - 1.6) * 0.72, 0, 1);
+
+      // Dynamic tumble rate surges each time the kite stalls broadside into the breeze.
+      const spinSurge = 0.62 + 0.68 * Math.abs(Math.sin(this.cutTimer * 2.9 + this.phase));
+      this.angle += this.cutSpin * spinSurge * dt;
+
+      // Subtle perspective drift as the loose kite sails deeper into the Ahmedabad skyline.
+      this.cutScale = lerp(1.0, 0.68, clamp(this.cutTimer / 3.8, 0, 1));
+      this.alpha = clamp(1 - Math.max(0, this.cutTimer - 2.2) * 0.56, 0, 1);
 
       const tailRoot = this.getTailRoot();
       updateVerletTail(this.tailNodes, tailRoot.x, tailRoot.y, this.tailSegLen, wind.vector, this.vel, dt, time, this.phase, true);
@@ -330,7 +421,21 @@ export class Kite {
       }
       if (this.severedStub.length > 0) {
         const knot = this.getStringKnot();
-        updateVerletTail(this.severedStub, knot.x, knot.y, 11, wind.vector, this.vel, dt, time, this.phase + 2.3, true);
+        updateVerletTail(this.severedStub, knot.x, knot.y, this.severedStubSegLen, wind.vector, this.vel, dt, time, this.phase + 2.3, true);
+      }
+      if (this.anchorRecoilStub.length > 0) {
+        updateVerletTail(
+          this.anchorRecoilStub,
+          this.anchor.x,
+          this.anchor.y,
+          this.anchorRecoilSegLen,
+          wind.vector,
+          { x: 0, y: 120 },
+          dt,
+          time,
+          this.phase + 0.9,
+          true
+        );
       }
       return { snappedFromTension: false };
     }

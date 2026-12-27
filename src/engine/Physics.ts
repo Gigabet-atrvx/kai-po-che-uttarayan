@@ -206,18 +206,23 @@ export function computeCatenaryString(
   const coshK = Math.cosh(k);
   const denom = Math.max(0.0001, coshK - 1);
 
-  // Subtle high-frequency string hum vibration when taut during Kheench.
-  const vibAmp = isKheench ? 0.9 + tensionRatio * 2.1 : 0.35;
+  // Harmonic string vibration escalates continuously with Tension, shuddering violently above 80%.
+  const over80 = tensionRatio > 0.8 ? (tensionRatio - 0.8) / 0.2 : 0;
+  const vibAmp =
+    (isKheench ? 1.1 : 0.35) +
+    tensionRatio * tensionRatio * 3.8 +
+    over80 * 3.4;
+  const vibFreq = isKheench || tensionRatio > 0.55 ? 46 + tensionRatio * 34 + over80 * 24 : 11;
 
   for (let i = 0; i < needed; i++) {
     const t = i / segments;
     const xNorm = t * 2 - 1; // [-1 .. 1]
     // Normalized inverted hyperbolic cosine curve: 0 at both ends, 1 at midpoint.
     const catenaryProfile = (coshK - Math.cosh(k * xNorm)) / denom;
-    const vibration =
-      Math.sin(t * Math.PI) *
-      Math.sin(time * (isKheench ? 44 : 11) + t * 9.5) *
-      vibAmp;
+    const env = Math.sin(t * Math.PI);
+    const primaryVib = Math.sin(time * vibFreq + t * (9.5 + over80 * 8.0));
+    const dangerHarmonic = over80 > 0 ? Math.sin(time * (vibFreq * 1.73) - t * 19.0) * 0.6 * over80 : 0;
+    const vibration = env * (primaryVib + dangerHarmonic) * vibAmp;
 
     const offset = catenaryProfile * maxSag * sagSign + vibration;
     out[i].x = anchor.x + dx * t + nx * offset;

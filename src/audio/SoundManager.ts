@@ -230,30 +230,56 @@ export class SoundManager {
     osc.stop(now + 0.095);
   }
 
-  /** Metallic manjha scraping sound when strings intersect in Pench. */
-  public playPenchScrape(winning: boolean): void {
+  /** Electric crackling manjha scrape when strings intersect in Pench. */
+  public playPenchScrape(winning: boolean, intensity = 0.5): void {
     if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
     if (this.clashSoundCooldown > 0) return;
-    this.clashSoundCooldown = 0.055;
+
+    const power = Math.min(1, Math.max(0, intensity));
+    // Crackle accelerates rapidly as the clash approaches snapping point.
+    this.clashSoundCooldown = 0.056 - power * 0.024;
 
     const now = this.ctx.currentTime;
+
+    // 1. Gritty glass-on-glass friction rasp
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
 
-    const hp = this.ctx.createBiquadFilter();
-    hp.type = 'bandpass';
-    hp.frequency.setValueAtTime(winning ? 2800 : 1650, now);
-    hp.Q.value = 4.2;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime((winning ? 2600 : 1550) + power * 1100 + Math.random() * 450, now);
+    bp.Q.value = 3.8;
 
     const g = this.ctx.createGain();
     g.gain.setValueAtTime(0.001, now);
-    g.gain.linearRampToValueAtTime(winning ? 0.14 : 0.11, now + 0.01);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+    g.gain.linearRampToValueAtTime((winning ? 0.14 : 0.12) + power * 0.08, now + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.068);
 
-    src.connect(hp);
-    hp.connect(g);
+    src.connect(bp);
+    bp.connect(g);
     g.connect(this.masterGain);
-    src.start(now, Math.random() * 1.4, 0.085);
+    src.start(now, Math.random() * 1.4, 0.075);
+
+    // 2. Sharp micro-crackle spark pops mimicking taut manjha fibers shearing
+    const popCount = power > 0.55 ? 2 : 1;
+    for (let i = 0; i < popCount; i++) {
+      const pt = now + i * (0.014 + Math.random() * 0.012);
+      const pop = this.ctx.createOscillator();
+      pop.type = 'triangle';
+      const f = (winning ? 2100 : 1250) + Math.random() * 1850;
+      pop.frequency.setValueAtTime(f, pt);
+      pop.frequency.exponentialRampToValueAtTime(f * 0.42, pt + 0.022);
+
+      const pg = this.ctx.createGain();
+      pg.gain.setValueAtTime(0.0008, pt);
+      pg.gain.linearRampToValueAtTime(0.045 + power * 0.055, pt + 0.003);
+      pg.gain.exponentialRampToValueAtTime(0.0008, pt + 0.028);
+
+      pop.connect(pg);
+      pg.connect(this.masterGain);
+      pop.start(pt);
+      pop.stop(pt + 0.032);
+    }
   }
 
   /** Celebratory cut: sharp snap + Indian dhol beat + ascending chime! */

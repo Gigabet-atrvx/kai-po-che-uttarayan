@@ -68,6 +68,8 @@ export class Game {
   // Feel / juice timers
   private hitstopTimer = 0;
   private shakeIntensity = 0;
+  private cameraZoom = 1;
+  private overheatSparkCooldown = 0;
   private birdSpawnTimer = 11.5;
   private playerDeathDelay = 0;
   private pendingGameOverReason: 'tension' | 'cut' = 'cut';
@@ -354,6 +356,8 @@ export class Game {
     this.duskFactor = 0;
     this.hitstopTimer = 0;
     this.shakeIntensity = 0;
+    this.cameraZoom = 1;
+    this.overheatSparkCooldown = 0;
     this.playerDeathDelay = 0;
     this.birdSpawnTimer = 11 + Math.random() * 6;
     this.waveClearDelay = 0;
@@ -470,15 +474,16 @@ export class Game {
       this.gameOverGuardTimer = Math.max(0, this.gameOverGuardTimer - dt);
     }
 
-    // Slow-motion hitstop keeps sparkles & screen shake dramatic on every cut!
+    // Slow-motion hitstop (100ms crisp freeze-frame) keeps sparkles & shake electric on every cut!
     let simDt = dt;
     if (this.hitstopTimer > 0) {
       this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
-      simDt = dt * 0.14;
+      simDt = dt * 0.08;
     }
 
     this.time += simDt;
-    this.shakeIntensity *= Math.exp(-dt * 12);
+    this.shakeIntensity *= Math.exp(-dt * 11.5);
+    this.cameraZoom = lerp(this.cameraZoom, 1, 1 - Math.exp(-dt * 9.5));
 
     // Wind field updates continuously across menu & gameplay
     updateWind(this.wind, simDt);
@@ -598,6 +603,15 @@ export class Game {
 
       if (snappedFromTension) {
         this.triggerPlayerLoss('tension');
+      } else if (this.player.state === 'active' && this.player.tension > 80 && this.player.stringPoints.length > 4) {
+        // Emit hot red warning sparks off the vibrating overheated manjha!
+        this.overheatSparkCooldown -= dt;
+        if (this.overheatSparkCooldown <= 0) {
+          const pts = this.player.stringPoints;
+          const sample = pts[2 + Math.floor(Math.random() * (pts.length - 4))];
+          this.particles.emitOverheatSpark(sample.x, sample.y);
+          this.overheatSparkCooldown = 0.045;
+        }
       }
     }
 
@@ -755,25 +769,28 @@ export class Game {
       const diff = playerPower - rivalPower;
       const winning = diff >= -4;
 
-      this.activeClashes.push({
-        point: hit.point,
-        winning,
-        intensity: clamp(Math.abs(diff) / 80, 0.25, 1),
-      });
-
-      this.particles.emitClashSparks(hit.point.x, hit.point.y, winning, 5);
-      this.sound.playPenchScrape(winning);
-
       // Accumulate Pench dominance smoothly toward instant crisp cut or brief spark duel.
       const prev = this.clashProgress.get(rival.id) ?? 0;
       const rate = diff >= 0 ? Math.max(2.1, diff * 0.145) : Math.min(-1.8, diff * 0.125);
       const next = prev + rate * dt;
       this.clashProgress.set(rival.id, next);
 
+      // Escalate spark shower & crackle frequency as the duel approaches breaking point.
+      const clashIntensity = clamp(Math.max(Math.abs(next) / 1.0, Math.abs(diff) / 85), 0.35, 1);
+
+      this.activeClashes.push({
+        point: hit.point,
+        winning,
+        intensity: clashIntensity,
+      });
+
+      this.particles.emitClashSparks(hit.point.x, hit.point.y, winning, clashIntensity > 0.72 ? 8 : 5, clashIntensity);
+      this.sound.playPenchScrape(winning, clashIntensity);
+
       if (next >= 1.0) {
-        this.cutRivalKite(i, hit.point);
+        this.cutRivalKite(i, hit.point, hit.segIndexB);
       } else if (next <= -1.18) {
-        this.triggerPlayerLoss('cut', hit.point);
+        this.triggerPlayerLoss('cut', hit.point, hit.segIndexA);
         return;
       }
     }
@@ -788,13 +805,13 @@ export class Game {
     }
   }
 
-  private cutRivalKite(index: number, cutPoint: Vec2): void {
+  private cutRivalKite(index: number, cutPoint: Vec2, cutSegIndex?: number): void {
     const rival = this.rivals[index];
     this.rivals.splice(index, 1);
     this.clashProgress.delete(rival.id);
 
     const isBoss = rival.kind === 'boss';
-    rival.cutFree(this.wind, false, cutPoint);
+    rival.cutFree(this.wind, false, cutPoint, cutSegIndex);
     this.cutKites.push(rival);
 
     // Update streak & scoring
@@ -816,44 +833,81 @@ export class Game {
       this.player.tension = Math.max(0, this.player.tension - 14);
     }
 
-    // Juicy celebratory hitstop (120ms), shake, confetti, banner & dhol!
-    this.hitstopTimer = 0.12;
-    this.shakeIntensity = isBoss ? 14 : 9.5;
+    // Electric 100ms hitstop, subtle screen shake, micro-punch zoom, confetti & dhol fanfare!
+    this.hitstopTimer = 0.10;
+    this.shakeIntensity = isBoss ? 14.5 : 9.5;
+    this.cameraZoom = isBoss ? 1.028 : 1.016;
     this.particles.emitCutCelebration(cutPoint.x, cutPoint.y, isBoss);
 
-    const bannerTitle = isBoss ? 'KAI PO CHE! ★' : 'KAI PO CHE!';
-    const subParts = [`+${earned}`];
+    // Escalating combo banners that keep "KAI PO CHE!" front and center!
+    let bannerTitle = 'KAI PO CHE!';
+    let bannerColor = '#fff8e1';
+    let bannerAccent = '#f97316';
+    let bannerScale = 1.04;
+    const subParts: string[] = [];
+
+    if (this.streak >= 5) {
+      bannerTitle = 'UNSTOPPABLE!';
+      bannerColor = '#fef08a';
+      bannerAccent = '#e11d48';
+      bannerScale = 1.24;
+      subParts.push('KAI PO CHE!');
+    } else if (this.streak === 4) {
+      bannerTitle = 'SUPER CUT ×4!';
+      bannerColor = '#fef08a';
+      bannerAccent = '#f59e0b';
+      bannerScale = 1.18;
+      subParts.push('KAI PO CHE!');
+    } else if (this.streak === 3) {
+      bannerTitle = 'TRIPLE CUT ×3!';
+      bannerColor = '#fde68a';
+      bannerAccent = '#f97316';
+      bannerScale = 1.14;
+      subParts.push('KAI PO CHE!');
+    } else if (this.streak === 2) {
+      bannerTitle = 'DOUBLE CUT ×2!';
+      bannerColor = '#fef08a';
+      bannerAccent = '#f59e0b';
+      bannerScale = 1.1;
+      subParts.push('KAI PO CHE!');
+    } else if (isBoss) {
+      bannerTitle = 'KAI PO CHE! ★';
+      bannerColor = '#fef08a';
+      bannerAccent = '#f59e0b';
+      bannerScale = 1.24;
+    }
+
+    subParts.push(`+${earned}`);
     if (isBoss) subParts.push('3× BOSS');
-    if (streakMult >= 2) subParts.push(`${streakMult}× STREAK`);
     if (isQuickCut) subParts.push('QUICK CUT');
 
-    this.particles.emitBanner(bannerTitle, rival.pos.x, rival.pos.y - 24, {
+    this.particles.emitBanner(bannerTitle, rival.pos.x, rival.pos.y - 26, {
       subtext: subParts.join(' · '),
-      color: isBoss ? '#fef08a' : '#fff8e1',
-      accent: isBoss ? '#f59e0b' : '#f97316',
-      scale: isBoss ? 1.24 : 1.0,
-      duration: isBoss ? 1.85 : 1.45,
+      color: bannerColor,
+      accent: bannerAccent,
+      scale: isBoss ? Math.max(bannerScale, 1.24) : bannerScale,
+      duration: isBoss || this.streak >= 5 ? 1.85 : 1.5,
     });
 
     this.sound.playCutCelebration(isBoss, this.streak);
   }
 
-  private triggerPlayerLoss(reason: 'tension' | 'cut', cutPoint?: Vec2): void {
+  private triggerPlayerLoss(reason: 'tension' | 'cut', cutPoint?: Vec2, cutSegIndex?: number): void {
     if (!this.player || this.player.state === 'cut') return;
     this.pendingGameOverReason = reason;
     this.playerDeathDelay = 1.5;
 
-    const snapSpot =
-      cutPoint ??
-      this.player.stringPoints[Math.floor(this.player.stringPoints.length * 0.45)] ??
-      this.player.pos;
+    const defaultIdx = Math.floor(this.player.stringPoints.length * 0.45);
+    const snapSpot = cutPoint ?? this.player.stringPoints[defaultIdx] ?? this.player.pos;
 
-    this.player.cutFree(this.wind, reason === 'tension', snapSpot);
+    this.player.cutFree(this.wind, reason === 'tension', snapSpot, cutSegIndex ?? defaultIdx);
     this.cutKites.push(this.player);
 
-    this.hitstopTimer = 0.15;
+    this.hitstopTimer = 0.12;
     this.shakeIntensity = 12;
-    this.particles.emitClashSparks(snapSpot.x, snapSpot.y, false, 20);
+    this.cameraZoom = 1.02;
+    this.particles.emitShockwave(snapSpot.x, snapSpot.y, '#fb7185', 96);
+    this.particles.emitClashSparks(snapSpot.x, snapSpot.y, false, 24, 1.0);
     this.particles.emitBanner(
       reason === 'tension' ? 'MANJHA SNAPPED!' : 'DORI CUT!',
       this.player.pos.x,
@@ -895,7 +949,7 @@ export class Game {
     for (let i = this.cutKites.length - 1; i >= 0; i--) {
       const k = this.cutKites[i];
       k.update(dt, this.time, this.width, this.height, this.rooftopY, this.wind, k.pos.x, k.pos.y, false);
-      if (k.alpha <= 0.01 || k.cutTimer > 3.6) {
+      if (k.alpha <= 0.01 || k.cutTimer > 4.2) {
         this.cutKites.splice(i, 1);
       }
     }
@@ -919,6 +973,7 @@ export class Game {
       particles: this.particles,
       shakeX,
       shakeY,
+      cameraZoom: this.cameraZoom,
       activeClashes: this.activeClashes,
       pointerPos: this.pointerPos,
       showReticle: this.steeringMode === 'pointer',

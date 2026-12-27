@@ -168,7 +168,7 @@ export class HUD {
           </div>
           <div class="tension-track">
             <div class="tension-fill" id="hud-tension-bar"></div>
-            <div class="tension-danger-mark" style="left: 75%"></div>
+            <div class="tension-danger-mark" style="left: 80%"></div>
           </div>
           <div class="tension-hint">Hold Click / Space: <strong>Kheench</strong> (Cut) · Release: <strong>Dheel</strong> (Cool)</div>
         </div>
@@ -540,9 +540,9 @@ export class HUD {
     if (data.isStunned) {
       this.tensionWrapEl.dataset.state = 'stunned';
       this.tensionModeEl.textContent = 'BIRD STUN · RECOVERING';
-    } else if (data.tension >= 75) {
+    } else if (data.tension >= 80) {
       this.tensionWrapEl.dataset.state = 'danger';
-      this.tensionModeEl.textContent = data.isKheench ? 'OVERLOAD · RELEASE!' : 'COOLING DOWN';
+      this.tensionModeEl.textContent = data.isKheench ? 'OVERLOAD · RELEASE!' : 'WARNING · COOLING';
     } else if (data.isKheench) {
       this.tensionWrapEl.dataset.state = 'kheench';
       this.tensionModeEl.textContent = 'KHEENCH · PULLING';
