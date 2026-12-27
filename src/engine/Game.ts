@@ -59,11 +59,14 @@ export class Game {
   private activeClashes: { point: Vec2; winning: boolean; intensity: number }[] = [];
   private clashProgress = new Map<number, number>();
 
-  // Active collectible buff timers
+  // Active collectible buff & Raja Boss timers
   private unbreakableTimer = 0;
   private windBoostTimer = 0;
   private powerUpSpawnTimer = 8.5;
   private goldenTrailCooldown = 0;
+  private nextRajaCutMilestone = 5;
+  private pendingRajaSpawn = false;
+  private isTouchDevice = false;
 
   // Progression & Scoring
   private score = 0;
@@ -91,6 +94,7 @@ export class Game {
 
   // Input state
   private steeringMode: 'pointer' | 'keyboard' = 'pointer';
+  private rawPointerPos: Vec2 = { x: 640, y: 300 };
   private pointerPos: Vec2 = { x: 640, y: 300 };
   private steerPointerId: number | null = null;
   private mouseKheench = false;
@@ -147,15 +151,27 @@ export class Game {
         const muted = this.sound.toggleMute();
         this.hud.setMuted(muted);
       },
+      onDholToggle: () => {
+        const enabled = this.sound.toggleDhol();
+        this.hud.setDholEnabled(enabled);
+      },
       onTouchKheenchChange: (active) => {
         this.sound.unlock();
         this.touchKheench = active;
       },
     });
 
+    this.isTouchDevice =
+      window.matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
+    if (this.isTouchDevice) {
+      document.documentElement.classList.add('has-touch');
+      this.hud.setTouchMode(true);
+    }
+
     this.resize();
     this.bindEvents();
     this.hud.setMuted(this.sound.isMuted());
+    this.hud.setDholEnabled(this.sound.isDholEnabled());
     this.enterMenu();
   }
 
@@ -229,6 +245,8 @@ export class Game {
       this.player.pos.x = clamp(this.player.pos.x, 48, this.width - 48);
       this.player.pos.y = clamp(this.player.pos.y, 64, this.rooftopY - 100);
     }
+    this.rawPointerPos.x = clamp(this.rawPointerPos.x, 48, this.width - 48);
+    this.rawPointerPos.y = clamp(this.rawPointerPos.y, 64, this.rooftopY - 100);
     this.pointerPos.x = clamp(this.pointerPos.x, 48, this.width - 48);
     this.pointerPos.y = clamp(this.pointerPos.y, 64, this.rooftopY - 100);
   }
@@ -236,15 +254,27 @@ export class Game {
   private bindEvents(): void {
     window.addEventListener('resize', () => this.resize());
 
-    // Pointer steering + mouse Kheench hold
+    // Guarantee clean Web Audio unlock on very first click/tap/keypress anywhere
+    const unlockOnce = () => {
+      this.sound.unlock();
+    };
+    window.addEventListener('pointerdown', unlockOnce, { once: true, passive: true });
+    window.addEventListener('touchstart', unlockOnce, { once: true, passive: true });
+    window.addEventListener('keydown', unlockOnce, { once: true });
+
+    // Pointer steering + mouse Kheench hold (touch drags steer while dedicated button holds Kheench)
     this.canvas.addEventListener('pointerdown', (e) => {
       this.sound.unlock();
+      if (e.pointerType === 'touch' && !this.isTouchDevice) {
+        this.isTouchDevice = true;
+        document.documentElement.classList.add('has-touch');
+        this.hud.setTouchMode(true);
+      }
       if (this.state !== 'PLAYING') return;
       this.steeringMode = 'pointer';
       this.steerPointerId = e.pointerId;
-      this.pointerPos.x = e.clientX;
-      this.pointerPos.y = e.clientY;
-      // Left mouse button triggers Kheench directly; touch drags steer while dedicated button pulls.
+      this.rawPointerPos.x = e.clientX;
+      this.rawPointerPos.y = e.clientY;
       if (e.pointerType === 'mouse' && e.button === 0) {
         this.mouseKheench = true;
       }
@@ -257,8 +287,8 @@ export class Game {
       }
       if (e.pointerType === 'mouse' || e.pointerId === this.steerPointerId) {
         this.steeringMode = 'pointer';
-        this.pointerPos.x = e.clientX;
-        this.pointerPos.y = e.clientY;
+        this.rawPointerPos.x = e.clientX;
+        this.rawPointerPos.y = e.clientY;
       }
     });
 
@@ -304,6 +334,12 @@ export class Game {
         this.sound.unlock();
         const muted = this.sound.toggleMute();
         this.hud.setMuted(muted);
+        return;
+      }
+
+      if (code === 'KeyB' && !e.repeat) {
+        const enabled = this.sound.toggleDhol();
+        this.hud.setDholEnabled(enabled);
         return;
       }
 
@@ -423,6 +459,8 @@ export class Game {
     this.windBoostTimer = 0;
     this.powerUpSpawnTimer = 8.5 + Math.random() * 3.5;
     this.goldenTrailCooldown = 0;
+    this.nextRajaCutMilestone = 5;
+    this.pendingRajaSpawn = false;
     this.hitstopTimer = 0;
     this.shakeIntensity = 0;
     this.cameraZoom = 1;
@@ -437,6 +475,7 @@ export class Game {
       { x: this.width * 0.5, y: this.rooftopY - 12 },
       1
     );
+    this.rawPointerPos = { x: this.width * 0.5, y: this.rooftopY * 0.44 };
     this.pointerPos = { x: this.width * 0.5, y: this.rooftopY * 0.44 };
 
     this.queueWave(1);
@@ -579,14 +618,15 @@ export class Game {
     }
     const nightLanternFactor = clamp((this.dayProgress - 1.55) / 1.3, 0, 1);
 
-    // Audio wind & tension modulation
+    // Audio wind, tension creak & dynamic rhythmic Indian Dhol pulse
     const playerActive = this.state === 'PLAYING' && this.player !== null && this.player.state === 'active';
     this.sound.updateAmbient(
       dt,
       this.wind.speed,
       playerActive,
       playerActive ? this.player!.isKheench : false,
-      playerActive ? this.player!.tension / 100 : 0
+      playerActive ? this.player!.tension / 100 : 0,
+      this.streak
     );
 
     if (this.state === 'MENU') {
@@ -671,10 +711,22 @@ export class Game {
     if (this.unbreakableTimer > 0) this.unbreakableTimer = Math.max(0, this.unbreakableTimer - simDt);
     if (this.windBoostTimer > 0) this.windBoostTimer = Math.max(0, this.windBoostTimer - simDt);
 
-    // Update player kite
+    // Spawn queued Raja Patang boss event cleanly if no Raja is currently airborne
+    if (this.pendingRajaSpawn && this.player?.state === 'active' && !this.rivals.some((r) => r.kind === 'raja')) {
+      this.pendingRajaSpawn = false;
+      this.spawnRajaPatang();
+    }
+
+    // Update player kite with silky exponential pointer smoothing for trackpads & mice
     if (this.player) {
       const wantKheench = this.mouseKheench || this.keyKheench || this.touchKheench;
-      this.updateKeyboardSteering(simDt, wantKheench);
+      if (this.steeringMode === 'pointer') {
+        const smooth = 1 - Math.exp(-simDt * 22);
+        this.pointerPos.x = lerp(this.pointerPos.x, clamp(this.rawPointerPos.x, 44, this.width - 44), smooth);
+        this.pointerPos.y = lerp(this.pointerPos.y, clamp(this.rawPointerPos.y, 58, this.rooftopY - 96), smooth);
+      } else {
+        this.updateKeyboardSteering(simDt, wantKheench);
+      }
 
       const { snappedFromTension } = this.player.update(
         simDt,
@@ -726,7 +778,7 @@ export class Game {
           ai.wantKheench
         );
 
-        if (rival.kind === 'boss' && rival.state === 'active' && this.goldenTrailCooldown <= 0) {
+        if ((rival.kind === 'boss' || rival.kind === 'raja') && rival.state === 'active' && this.goldenTrailCooldown <= 0) {
           this.particles.emitGoldenTrail(rival.pos.x, rival.pos.y, this.wind);
         }
       }
@@ -782,6 +834,32 @@ export class Game {
       windBoostRatio: clamp(this.windBoostTimer / WIND_GUST_DURATION, 0, 1),
       wind: this.wind,
       muted: this.sound.isMuted(),
+      dholEnabled: this.sound.isDholEnabled(),
+    });
+  }
+
+  private spawnRajaPatang(): void {
+    const fromLeft = Math.random() < 0.5;
+    const anchorX = fromLeft ? this.width * 0.16 : this.width * 0.84;
+    const startX = fromLeft ? 58 : this.width - 58;
+    const startY = clamp(this.rooftopY * 0.28, 92, this.rooftopY - 190);
+    const raja = new Kite(
+      'raja',
+      { x: startX, y: startY },
+      { x: anchorX, y: this.rooftopY - 10 },
+      this.wave,
+      0
+    );
+    this.rivals.push(raja);
+    this.shakeIntensity = Math.max(this.shakeIntensity, 8);
+    this.sound.playBossEntrance();
+    this.hud.showAnnouncement('RAJA PATANG APPROACHES!', 'boss', 3.2);
+    this.particles.emitBanner('RAJA PATANG!', this.width * 0.5, this.rooftopY * 0.28, {
+      subtext: 'ROYAL BOSS · 2 PENCH CLASHES TO CUT',
+      color: '#fef08a',
+      accent: '#dc2626',
+      scale: 1.15,
+      duration: 2.3,
     });
   }
 
@@ -963,10 +1041,43 @@ export class Game {
 
   private cutRivalKite(index: number, cutPoint: Vec2, cutSegIndex?: number): void {
     const rival = this.rivals[index];
+    const isRaja = rival.kind === 'raja';
+    const isBoss = rival.kind === 'boss';
+
+    // Raja Patang requires 2 successful Pench clashes to sever completely!
+    if (isRaja && rival.hp > 1) {
+      rival.hp -= 1;
+      rival.spawnProtection = 1.35;
+      rival.isKheench = false;
+      rival.tension = Math.max(0, rival.tension - 35);
+      const pushDir = this.player ? Math.sign(rival.pos.x - this.player.pos.x) || 1 : 1;
+      rival.vel.x = pushDir * 290;
+      rival.vel.y = -180;
+      this.clashProgress.delete(rival.id);
+
+      if (this.player) {
+        this.player.tension = Math.max(0, this.player.tension - 18);
+      }
+
+      this.hitstopTimer = 0.10;
+      this.shakeIntensity = 12;
+      this.cameraZoom = 1.022;
+      this.particles.emitShockwave(cutPoint.x, cutPoint.y, '#fb7185', 112);
+      this.particles.emitClashSparks(cutPoint.x, cutPoint.y, true, 30, 1.0);
+      this.particles.emitBanner('ARMOR CRACKED!', rival.pos.x, rival.pos.y - 34, {
+        subtext: '1 MORE PENCH TO CUT RAJA PATANG!',
+        color: '#fef08a',
+        accent: '#e11d48',
+        scale: 1.08,
+        duration: 1.65,
+      });
+      this.sound.playCutCelebration(true, Math.max(2, this.streak));
+      return;
+    }
+
     this.rivals.splice(index, 1);
     this.clashProgress.delete(rival.id);
 
-    const isBoss = rival.kind === 'boss';
     rival.cutFree(this.wind, false, cutPoint, cutSegIndex);
     this.cutKites.push(rival);
 
@@ -975,6 +1086,12 @@ export class Game {
     this.streak += 1;
     this.streakTimer = STREAK_WINDOW_SEC;
     this.bestStreak = Math.max(this.bestStreak, this.streak);
+
+    // Trigger Raja Patang Royal Boss wave every 5 kites cut!
+    if (this.kitesCut >= this.nextRajaCutMilestone) {
+      this.nextRajaCutMilestone += 5;
+      this.pendingRajaSpawn = true;
+    }
 
     const isQuickCut = this.timeSinceLastCut < QUICK_CUT_SEC && this.kitesCut > 1;
     this.timeSinceLastCut = 0;
@@ -989,11 +1106,11 @@ export class Game {
       this.player.tension = Math.max(0, this.player.tension - 14);
     }
 
-    // Electric 100ms hitstop, subtle screen shake, micro-punch zoom, confetti & dhol fanfare!
+    // Electric 100ms hitstop, subtle screen shake, micro-punch zoom, confetti storm & dhol fanfare!
     this.hitstopTimer = 0.10;
-    this.shakeIntensity = isBoss ? 14.5 : 9.5;
-    this.cameraZoom = isBoss ? 1.028 : 1.016;
-    this.particles.emitCutCelebration(cutPoint.x, cutPoint.y, isBoss);
+    this.shakeIntensity = isRaja ? 17 : isBoss ? 14.5 : 9.5;
+    this.cameraZoom = isRaja ? 1.036 : isBoss ? 1.028 : 1.016;
+    this.particles.emitCutCelebration(cutPoint.x, cutPoint.y, isBoss, isRaja);
 
     // Escalating combo banners that keep "KAI PO CHE!" front and center!
     let bannerTitle = 'KAI PO CHE!';
@@ -1002,7 +1119,13 @@ export class Game {
     let bannerScale = 1.04;
     const subParts: string[] = [];
 
-    if (this.streak >= 5) {
+    if (isRaja) {
+      bannerTitle = 'RAJA PATANG CUT!';
+      bannerColor = '#fef08a';
+      bannerAccent = '#dc2626';
+      bannerScale = 1.28;
+      subParts.push('KAI PO CHE!');
+    } else if (this.streak >= 5) {
       bannerTitle = 'UNSTOPPABLE!';
       bannerColor = '#fef08a';
       bannerAccent = '#e11d48';
@@ -1034,18 +1157,22 @@ export class Game {
     }
 
     subParts.push(`+${earned}`);
-    if (isBoss) subParts.push('3× BOSS');
+    if (isRaja) subParts.push('ROYAL BOSS');
+    else if (isBoss) subParts.push('3× TUKKAL');
     if (isQuickCut) subParts.push('QUICK CUT');
 
     this.particles.emitBanner(bannerTitle, rival.pos.x, rival.pos.y - 26, {
       subtext: subParts.join(' · '),
       color: bannerColor,
       accent: bannerAccent,
-      scale: isBoss ? Math.max(bannerScale, 1.24) : bannerScale,
-      duration: isBoss || this.streak >= 5 ? 1.85 : 1.5,
+      scale: isBoss || isRaja ? Math.max(bannerScale, 1.24) : bannerScale,
+      duration: isRaja || isBoss || this.streak >= 5 ? 2.1 : 1.5,
     });
 
-    this.sound.playCutCelebration(isBoss, this.streak);
+    this.sound.playCutCelebration(isBoss || isRaja, this.streak);
+    if (isRaja || isBoss || this.streak >= 3) {
+      this.sound.playComboFlourish(isRaja || isBoss);
+    }
   }
 
   private triggerPlayerLoss(reason: 'tension' | 'cut', cutPoint?: Vec2, cutSegIndex?: number): void {

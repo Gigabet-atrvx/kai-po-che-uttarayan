@@ -1005,15 +1005,17 @@ export class Renderer {
         const pulse = telegraph ? 0.55 + 0.45 * Math.sin(time * 32) : 0.75;
         buildPath();
         ctx.strokeStyle =
-          kite.kind === 'boss'
-            ? `rgba(253, 224, 71, ${0.68 * pulse})`
-            : `rgba(244, 63, 94, ${0.65 * pulse})`;
-        ctx.lineWidth = 4.6;
+          kite.kind === 'raja'
+            ? `rgba(251, 191, 36, ${0.84 * pulse})`
+            : kite.kind === 'boss'
+              ? `rgba(253, 224, 71, ${0.68 * pulse})`
+              : `rgba(244, 63, 94, ${0.65 * pulse})`;
+        ctx.lineWidth = kite.kind === 'raja' ? 5.8 : 4.6;
         ctx.stroke();
 
         buildPath();
-        ctx.strokeStyle = kite.kind === 'boss' ? '#fefce8' : '#ffe4e6';
-        ctx.lineWidth = 1.65;
+        ctx.strokeStyle = kite.kind === 'boss' || kite.kind === 'raja' ? '#fefce8' : '#ffe4e6';
+        ctx.lineWidth = kite.kind === 'raja' ? 2.1 : 1.65;
         ctx.stroke();
       } else {
         buildPath();
@@ -1042,9 +1044,21 @@ export class Renderer {
     ctx.globalAlpha = kite.alpha * (kite.spawnProtection > 1.2 ? 0.72 : 1);
 
     // Draw Verlet tails behind kite body
-    this.drawVerletTail(ctx, kite.tailNodes, kite.palette.tailA, kite.palette.tailB, kite.kind === 'boss' ? 4.4 : 3.2);
+    this.drawVerletTail(
+      ctx,
+      kite.tailNodes,
+      kite.palette.tailA,
+      kite.palette.tailB,
+      kite.kind === 'raja' ? 5.2 : kite.kind === 'boss' ? 4.4 : 3.2
+    );
     if (kite.tailNodesRight.length > 0) {
-      this.drawVerletTail(ctx, kite.tailNodesRight, kite.palette.tailB, kite.palette.tailA, 4.0);
+      this.drawVerletTail(
+        ctx,
+        kite.tailNodesRight,
+        kite.palette.tailB,
+        kite.palette.tailA,
+        kite.kind === 'raja' ? 4.8 : 4.0
+      );
     }
 
     ctx.translate(kite.pos.x, kite.pos.y);
@@ -1055,8 +1069,25 @@ export class Renderer {
     const topY = -s * 0.92;
     const botY = s * 0.98;
 
-    // Golden Tukkal radiant aura halo
-    if (kite.kind === 'boss') {
+    // Raja Patang imperial fiery-gold aura halo
+    if (kite.kind === 'raja') {
+      const auraR = s * (2.3 + Math.sin(time * 9) * 0.12);
+      const aura = ctx.createRadialGradient(0, 0, s * 0.4, 0, 0, auraR);
+      if (kite.hp === 1) {
+        aura.addColorStop(0, 'rgba(254, 215, 170, 0.62)');
+        aura.addColorStop(0.5, 'rgba(239, 68, 68, 0.34)');
+        aura.addColorStop(1, 'rgba(185, 28, 28, 0)');
+      } else {
+        aura.addColorStop(0, 'rgba(254, 240, 138, 0.6)');
+        aura.addColorStop(0.52, 'rgba(245, 158, 11, 0.28)');
+        aura.addColorStop(1, 'rgba(153, 27, 27, 0)');
+      }
+      ctx.fillStyle = aura;
+      ctx.beginPath();
+      ctx.arc(0, 0, auraR, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (kite.kind === 'boss') {
+      // Golden Tukkal radiant aura halo
       const aura = ctx.createRadialGradient(0, 0, s * 0.35, 0, 0, s * 2.15);
       aura.addColorStop(0, 'rgba(254, 240, 138, 0.52)');
       aura.addColorStop(0.55, 'rgba(245, 158, 11, 0.22)');
@@ -1153,6 +1184,37 @@ export class Renderer {
       ctx.lineTo(-hw * 0.58, topY * 0.34);
       ctx.closePath();
       ctx.fill();
+    } else if (kite.kind === 'raja') {
+      // Imperial Raja Patang: gilded nested diamonds, royal indigo crest & blazing sunburst jewel
+      ctx.beginPath();
+      ctx.moveTo(0, -s * 0.68);
+      ctx.lineTo(hw * 0.74, 0);
+      ctx.lineTo(0, s * 0.68);
+      ctx.lineTo(-hw * 0.74, 0);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = '#fef08a';
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+
+      ctx.fillStyle = kite.palette.accent;
+      ctx.beginPath();
+      ctx.moveTo(0, -s * 0.4);
+      ctx.lineTo(hw * 0.44, 0);
+      ctx.lineTo(0, s * 0.4);
+      ctx.lineTo(-hw * 0.44, 0);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      ctx.fillStyle = kite.hp === 1 ? '#fb7185' : '#fef08a';
+      ctx.beginPath();
+      ctx.arc(0, 0, s * 0.17, 0, Math.PI * 2);
+      ctx.fill();
     } else if (kite.kind === 'boss') {
       // Ornate royal indigo diamond inlay & golden filigree
       ctx.beginPath();
@@ -1213,7 +1275,7 @@ export class Renderer {
     ctx.quadraticCurveTo(-hw * 0.72, topY * 0.45, 0, topY);
     ctx.closePath();
     ctx.strokeStyle = kite.kind === 'player' ? kite.palette.trim : kite.palette.outline;
-    ctx.lineWidth = kite.kind === 'boss' ? 2.6 : 1.9;
+    ctx.lineWidth = kite.kind === 'raja' ? 3.2 : kite.kind === 'boss' ? 2.6 : 1.9;
     ctx.stroke();
 
     // Bowed bamboo horizontal spar (kaman) & vertical spine (tadda)
@@ -1229,22 +1291,47 @@ export class Renderer {
     ctx.quadraticCurveTo(0, -s * 0.48, hw - 2, 0);
     ctx.stroke();
 
-    // Tiny golden crown emblem on Boss Kite
-    if (kite.kind === 'boss') {
+    // Ornate golden crown emblem on Golden Tukkal & Raja Patang (+ 2-pip clash indicator for Raja!)
+    if (kite.kind === 'boss' || kite.kind === 'raja') {
+      const cw = kite.kind === 'raja' ? 1.38 : 1.0;
       ctx.fillStyle = '#fef08a';
       ctx.strokeStyle = '#78350f';
-      ctx.lineWidth = 1.4;
+      ctx.lineWidth = kite.kind === 'raja' ? 1.8 : 1.4;
       ctx.beginPath();
-      ctx.moveTo(-11, topY - 4);
-      ctx.lineTo(-14, topY - 16);
-      ctx.lineTo(-5, topY - 10);
-      ctx.lineTo(0, topY - 20);
-      ctx.lineTo(5, topY - 10);
-      ctx.lineTo(14, topY - 16);
-      ctx.lineTo(11, topY - 4);
+      ctx.moveTo(-11 * cw, topY - 4);
+      ctx.lineTo(-14 * cw, topY - 16 * cw);
+      ctx.lineTo(-5 * cw, topY - 10 * cw);
+      ctx.lineTo(0, topY - 21 * cw);
+      ctx.lineTo(5 * cw, topY - 10 * cw);
+      ctx.lineTo(14 * cw, topY - 16 * cw);
+      ctx.lineTo(11 * cw, topY - 4);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
+
+      // Jewel accents on Raja Patang crown + floating 2-clash diamond HP pips
+      if (kite.kind === 'raja' && kite.state === 'active') {
+        ctx.fillStyle = kite.hp === 1 ? '#fb7185' : '#e11d48';
+        ctx.beginPath();
+        ctx.arc(0, topY - 14 * cw, 2.8, 0, Math.PI * 2);
+        ctx.fill();
+
+        const pipY = topY - 38;
+        for (let p = 0; p < kite.maxHp; p++) {
+          const px = (p - (kite.maxHp - 1) * 0.5) * 16;
+          ctx.fillStyle = p < kite.hp ? '#fde047' : 'rgba(30, 15, 28, 0.65)';
+          ctx.strokeStyle = p < kite.hp ? '#78350f' : 'rgba(254, 240, 138, 0.45)';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(px, pipY - 5.5);
+          ctx.lineTo(px + 5.5, pipY);
+          ctx.lineTo(px, pipY + 5.5);
+          ctx.lineTo(px - 5.5, pipY);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
     }
 
     // Stun dizzy stars halo when bumped by bird flock

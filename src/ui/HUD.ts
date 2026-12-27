@@ -13,13 +13,14 @@ import type { WindState } from '../engine/Physics.ts';
 export type GameScreen = 'MENU' | 'PLAYING' | 'PAUSED' | 'GAMEOVER';
 
 export const UTTARAYAN_FACTS: string[] = [
-  '“Kai Po Che!” rings across Ahmedabad’s rooftops in Gujarati whenever a rival’s kite string is sliced free.',
-  'Over Makar Sankranti (January 14), millions in Gujarat celebrate the sun’s northward journey by painting the sky with paper patangs.',
-  'Manjha strings are traditionally coated with rice paste and fine glass dust, coiled around wooden spools called firkis.',
-  'Skilled flyers master two opposite moves: Kheench (a tight pull to cut) and Dheel (releasing slack to glide and cool down).',
-  'After sunset on Uttarayan, families launch glowing paper sky lanterns called tukkals alongside rooftop feasts of Undhiyu and Chikki.',
-  'Old Ahmedabad’s tightly packed pols turn entire neighborhoods into connected terrace arenas echoing with cheers and music.',
-  'The International Kite Festival at Ahmedabad’s Sabarmati Riverfront hosts master kite-makers from more than 40 countries each year.',
+  '“Kai Po Che!” rings across Ahmedabad’s rooftops in Gujarati the instant a rival’s kite string is sliced free.',
+  'In Old Ahmedabad’s historic pols, densely packed houses link entire neighborhoods into bustling terrace kite arenas.',
+  'On January 14 (Makar Sankranti), millions in Gujarat celebrate the sun’s northward shift by painting the winter sky with paper patangs.',
+  'Traditional manjha is cotton thread glazed with rice paste and fine glass dust so it can slice opponent lines mid-air.',
+  'Every flyer carries a handcrafted wooden spool called a firki to rapidly pay out slack or pull tight during tense duels.',
+  'Rooftop feasts during Uttarayan feature Undhiyu—a spiced slow-cooked winter vegetable dish—served alongside crisp sesame chikki.',
+  'After sunset on Uttarayan, glowing paper sky lanterns called tukkals rise by the hundreds above illuminated Ahmedabad terraces.',
+  'Ahmedabad’s Sabarmati Riverfront hosts the International Kite Festival, drawing master kite-makers from more than 40 countries.',
 ];
 
 export interface HUDCallbacks {
@@ -30,6 +31,7 @@ export interface HUDCallbacks {
   onRestart: () => void;
   onMainMenu: () => void;
   onMuteToggle: () => void;
+  onDholToggle: () => void;
   onTouchKheenchChange: (active: boolean) => void;
 }
 
@@ -47,6 +49,7 @@ export interface HUDUpdateData {
   windBoostRatio: number;
   wind: WindState;
   muted: boolean;
+  dholEnabled: boolean;
 }
 
 export interface GameOverData {
@@ -87,7 +90,9 @@ export class HUD {
   private tensionModeEl!: HTMLElement;
   private tensionWrapEl!: HTMLElement;
   private muteBtnHud!: HTMLButtonElement;
+  private dholBtnHud!: HTMLButtonElement;
   private muteBtnPause!: HTMLButtonElement;
+  private dholBtnPause!: HTMLButtonElement;
   private announcementEl!: HTMLElement;
   private touchKheenchBtn!: HTMLButtonElement;
 
@@ -98,6 +103,7 @@ export class HUD {
   private activeScreen: GameScreen = 'MENU';
   private announcementTimer = 0;
   private lastMuted: boolean | null = null;
+  private lastDholEnabled: boolean | null = null;
 
   private factIndex = Math.floor(Math.random() * UTTARAYAN_FACTS.length);
 
@@ -166,6 +172,9 @@ export class HUD {
         </div>
 
         <div class="hud-actions">
+          <button class="icon-btn dhol-btn" id="hud-dhol-btn" title="Toggle Dhol Rhythm (B)" aria-label="Toggle Dhol rhythm">
+            ${this.dholIconSvg(true)}
+          </button>
           <button class="icon-btn" id="hud-mute-btn" title="Mute / Unmute (M)" aria-label="Toggle audio">
             ${this.soundIconSvg(false)}
           </button>
@@ -190,7 +199,7 @@ export class HUD {
             <div class="tension-fill" id="hud-tension-bar"></div>
             <div class="tension-danger-mark" style="left: 80%"></div>
           </div>
-          <div class="tension-hint">Hold Click / Space: <strong>Kheench</strong> (Cut) · Release: <strong>Dheel</strong> (Cool)</div>
+          <div class="tension-hint" id="hud-tension-hint">Hold Click / Space: <strong>Kheench</strong> (Cut) · Release: <strong>Dheel</strong> (Cool)</div>
         </div>
       </div>
 
@@ -302,7 +311,8 @@ export class HUD {
           <div class="ctrl-chip"><strong>Golden Tukkal</strong> Rare glowing kite = <strong>3× Points</strong></div>
           <div class="ctrl-chip"><strong>Golden Firki</strong> Tension → 0% + 5s unbreakable string</div>
           <div class="ctrl-chip"><strong>Wind Gust</strong> Speed &amp; cutting-power boost</div>
-          <div class="ctrl-chip"><strong>Birds</strong> Dodge flocks · <code>P</code>/<code>Esc</code> Pause · <code>M</code> Mute</div>
+          <div class="ctrl-chip"><strong>Raja Patang</strong> Every 5 cuts — takes <strong>2 Pench clashes</strong>!</div>
+          <div class="ctrl-chip"><strong>Birds</strong> Dodge flocks · <code>P</code>/<code>Esc</code> Pause · <code>B</code> Dhol · <code>M</code> Mute</div>
         </div>
 
         <div class="modal-footer">
@@ -319,6 +329,7 @@ export class HUD {
         <div class="pause-actions">
           <button class="btn-primary" id="btn-resume">Resume</button>
           <button class="btn-secondary" id="btn-pause-controls">Controls Card</button>
+          <button class="btn-secondary" id="btn-pause-dhol">Dhol Beat: On</button>
           <button class="btn-secondary" id="btn-pause-mute">Audio: On</button>
           <button class="btn-secondary" id="btn-pause-restart">Restart</button>
           <button class="btn-ghost" id="btn-pause-menu">Main Menu</button>
@@ -385,7 +396,9 @@ export class HUD {
     this.tensionModeEl = this.requireEl('hud-tension-mode');
     this.tensionWrapEl = this.requireEl('hud-tension-wrap');
     this.muteBtnHud = this.requireEl('hud-mute-btn') as HTMLButtonElement;
+    this.dholBtnHud = this.requireEl('hud-dhol-btn') as HTMLButtonElement;
     this.muteBtnPause = this.requireEl('btn-pause-mute') as HTMLButtonElement;
+    this.dholBtnPause = this.requireEl('btn-pause-dhol') as HTMLButtonElement;
     this.announcementEl = this.requireEl('hud-announcement');
     this.touchKheenchBtn = this.requireEl('touch-kheench-btn') as HTMLButtonElement;
     this.menuHighScoreEl = this.requireEl('menu-highscore');
@@ -413,9 +426,14 @@ export class HUD {
       e.stopPropagation();
       this.callbacks.onMuteToggle();
     });
+    this.dholBtnHud.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onDholToggle();
+    });
 
     this.requireEl('btn-resume').addEventListener('click', () => this.callbacks.onResume());
     this.requireEl('btn-pause-controls').addEventListener('click', () => this.setControlsOpen(true));
+    this.dholBtnPause.addEventListener('click', () => this.callbacks.onDholToggle());
     this.muteBtnPause.addEventListener('click', () => this.callbacks.onMuteToggle());
     this.requireEl('btn-pause-restart').addEventListener('click', () => this.callbacks.onRestart());
     this.requireEl('btn-pause-menu').addEventListener('click', () => this.callbacks.onMainMenu());
@@ -517,6 +535,37 @@ export class HUD {
     this.goLoreEl.textContent = this.nextFact();
   }
 
+  private dholIconSvg(enabled: boolean): string {
+    if (!enabled) {
+      return `
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <ellipse cx="12" cy="12" rx="7" ry="4.5" opacity="0.45"></ellipse>
+          <path d="M5 5l14 14"></path>
+        </svg>`;
+    }
+    return `
+      <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <ellipse cx="12" cy="7.5" rx="7" ry="2.8"></ellipse>
+        <path d="M5 7.5v8.8c0 1.6 3.1 2.9 7 2.9s7-1.3 7-2.9V7.5"></path>
+        <path d="M7.5 9.8l4.5 6.8 4.5-6.8"></path>
+      </svg>`;
+  }
+
+  public setTouchMode(isTouch: boolean): void {
+    const hintEl = document.getElementById('hud-tension-hint');
+    if (hintEl && isTouch) {
+      hintEl.innerHTML = 'Drag sky to steer · Hold <strong>KHEENCH</strong> button to Cut · Release to Cool';
+    }
+  }
+
+  public setDholEnabled(enabled: boolean): void {
+    if (this.lastDholEnabled === enabled) return;
+    this.lastDholEnabled = enabled;
+    this.dholBtnHud.innerHTML = this.dholIconSvg(enabled);
+    this.dholBtnPause.textContent = enabled ? 'Dhol Beat: On' : 'Dhol Beat: Off';
+    this.dholBtnHud.classList.toggle('is-muted', !enabled);
+  }
+
   public setMuted(muted: boolean): void {
     if (this.lastMuted === muted) return;
     this.lastMuted = muted;
@@ -602,5 +651,6 @@ export class HUD {
     }
 
     this.setMuted(data.muted);
+    this.setDholEnabled(data.dholEnabled);
   }
 }

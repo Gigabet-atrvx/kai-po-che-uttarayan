@@ -28,12 +28,13 @@ As your score rises, the Ahmedabad sky transitions smoothly through four Uttaray
 | **Pench (Line Cutting)** | String-to-string intersection | Emits live sparks at the exact crossing point; higher **Active Tension + Relative Speed** slices the opponent free with 120ms slow-mo hitstop, confetti, screen shake, and *dhol* fanfare |
 | **Dynamic Wind** | Shifts every **15–20 seconds** | Shown via rotating HUD compass, shift countdown arc, drifting wind streaks, and kite drift |
 | **Bird Flocks** | Periodic sky hazard | Hitting a pigeon flock briefly stuns the kite (applies to both player and rivals!) |
-| **Pause / Audio** | `P` or `Esc` / `M` | Instant pause overlay and persistent mute toggle |
+| **Pause / Audio / Dhol** | `P` or `Esc` / `M` / `B` | Pause overlay, master audio mute, and toggleable Indian *Dhol* rhythm pulse |
 
-### Escalating Rival Archetypes
+### Escalating Rival Archetypes & Royal Boss
 - **Patang:** Agile, colorful diamond kite that surfs wind currents and dodges charged *Kheench* swings.
 - **Fighter:** Aggressive red/black fighter kite that actively chases your string, flashes a telegraph glow, and launches *Kheench* dives to force a *Pench*.
 - **Golden Tukkal:** Rare high-value glowing kite worth **3× points** (`300`), crowned with a gilded filigree emblem, forked twin ribbon tail, and shimmering gold particle trail.
+- **Raja Patang (Boss Event):** Approaches every **5 kites cut** with a dramatic warning banner and war-dhol entrance! This large ornate Royal Kite requires **2 successful *Pench* clashes** to sever (armor-crack knockback + 2-pip diamond HP bar) and erupts in a massive confetti storm and brass/chime flourish for massive points (`600 × streak`).
 
 ### Collectible Power-Ups
 - **Golden Firki:** Instantly cools Tension to **0%** and grants **5 seconds** of an unbreakable, radiant golden string.

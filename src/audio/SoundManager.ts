@@ -11,6 +11,7 @@
  */
 
 const MUTE_STORAGE_KEY = 'kaipoche_muted_v1';
+const DHOL_STORAGE_KEY = 'kaipoche_dhol_v1';
 
 export class SoundManager {
   private ctx: AudioContext | null = null;
@@ -27,6 +28,11 @@ export class SoundManager {
   private tensionGain: GainNode | null = null;
   private tensionCreakCooldown = 0;
 
+  // Rhythmic Indian Dhol pulse state
+  private dholEnabled = true;
+  private dholStepTimer = 0;
+  private dholStepIndex = 0;
+
   // Clash crackle cooldown
   private clashSoundCooldown = 0;
 
@@ -36,13 +42,32 @@ export class SoundManager {
   constructor() {
     try {
       this.muted = localStorage.getItem(MUTE_STORAGE_KEY) === 'true';
+      const savedDhol = localStorage.getItem(DHOL_STORAGE_KEY);
+      this.dholEnabled = savedDhol !== 'false';
     } catch {
       this.muted = false;
+      this.dholEnabled = true;
     }
   }
 
   public isMuted(): boolean {
     return this.muted;
+  }
+
+  public isDholEnabled(): boolean {
+    return this.dholEnabled;
+  }
+
+  public toggleDhol(): boolean {
+    this.dholEnabled = !this.dholEnabled;
+    try {
+      localStorage.setItem(DHOL_STORAGE_KEY, String(this.dholEnabled));
+    } catch {
+      // Ignore storage quota errors.
+    }
+    this.unlock();
+    this.playClick();
+    return this.dholEnabled;
   }
 
   public toggleMute(): boolean {
@@ -167,13 +192,14 @@ export class SoundManager {
     this.tensionOsc.start();
   }
 
-  /** Updates continuous wind whoosh and manjha tension creak every frame. */
+  /** Updates continuous wind whoosh, tension creak & rhythmic Dhol pulse every frame. */
   public updateAmbient(
     dt: number,
     windSpeed: number,
     isPlaying: boolean,
     isKheench: boolean,
-    tensionRatio: number
+    tensionRatio: number,
+    streak = 0
   ): void {
     if (!this.ctx || !this.windGain || !this.windFilter || !this.tensionGain || !this.tensionOsc) {
       return;
@@ -200,7 +226,160 @@ export class SoundManager {
       this.tensionCreakCooldown = 0.26 - tensionRatio * 0.14;
     }
 
+    // Subtle festive rhythmic Indian Dhol groove that speeds up gently on high streaks!
+    if (isPlaying && this.dholEnabled && !this.muted && this.ctx.state === 'running') {
+      const bpm = Math.min(144, 110 + Math.max(0, streak - 1) * 6);
+      const stepDuration = 60 / bpm / 2; // Eighth-note pulse
+      this.dholStepTimer -= dt;
+      if (this.dholStepTimer <= 0) {
+        this.dholStepTimer += stepDuration;
+        this.triggerDholPulseStep(this.dholStepIndex, streak);
+        this.dholStepIndex = (this.dholStepIndex + 1) % 8;
+      }
+    } else {
+      this.dholStepTimer = 0.12;
+    }
+
     this.clashSoundCooldown = Math.max(0, this.clashSoundCooldown - dt);
+  }
+
+  /** Plays one subtle step of an authentic 8-step Uttarayan Dhol groove (Dha - - Na - Dhin - Taa). */
+  private triggerDholPulseStep(step: number, streak: number): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const energy = Math.min(1.4, 0.85 + Math.max(0, streak - 1) * 0.11);
+
+    // Low resonant Bayaa head on steps 0 (Dha) and 5 (Dhin)
+    if (step === 0 || step === 5) {
+      const bass = this.ctx.createOscillator();
+      bass.type = 'sine';
+      bass.frequency.setValueAtTime(step === 0 ? 132 : 112, now);
+      bass.frequency.exponentialRampToValueAtTime(52, now + 0.14);
+
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.0008, now);
+      g.gain.linearRampToValueAtTime((step === 0 ? 0.115 : 0.088) * energy, now + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + 0.16);
+
+      bass.connect(g);
+      g.connect(this.masterGain);
+      bass.start(now);
+      bass.stop(now + 0.175);
+    }
+
+    // Crisp Tilli wooden stick tap on steps 0, 3 (Na), 5, 7 (Taa)
+    if ((step === 0 || step === 3 || step === 5 || step === 7) && this.noiseBuffer) {
+      const slap = this.ctx.createBufferSource();
+      slap.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(step === 3 ? 1320 : step === 7 ? 1580 : 940, now);
+      bp.Q.value = 3.1;
+
+      const sg = this.ctx.createGain();
+      sg.gain.setValueAtTime(0.0008, now);
+      sg.gain.linearRampToValueAtTime((step === 0 ? 0.075 : 0.055) * energy, now + 0.004);
+      sg.gain.exponentialRampToValueAtTime(0.0008, now + 0.06);
+
+      slap.connect(bp);
+      bp.connect(sg);
+      sg.connect(this.masterGain);
+      slap.start(now, Math.random(), 0.07);
+    }
+
+    // Delicate distant manjra/ghungroo metallic shimmer on upbeat steps
+    if ((step === 2 || step === 6) && streak >= 2) {
+      const shimmer = this.ctx.createOscillator();
+      shimmer.type = 'triangle';
+      shimmer.frequency.setValueAtTime(step === 2 ? 3280 : 3740, now);
+      const mg = this.ctx.createGain();
+      mg.gain.setValueAtTime(0.0005, now);
+      mg.gain.linearRampToValueAtTime(0.016 * energy, now + 0.003);
+      mg.gain.exponentialRampToValueAtTime(0.0005, now + 0.05);
+      shimmer.connect(mg);
+      mg.connect(this.masterGain);
+      shimmer.start(now);
+      shimmer.stop(now + 0.056);
+    }
+  }
+
+  /** Celebratory brass/shehnai + chime flourish for 3x+ combos & defeating Boss kites! */
+  public playComboFlourish(isBoss: boolean): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+
+    // Warm brass/shehnai chord swell (detuned dual sawtooth through warm lowpass sweep)
+    const chord = isBoss ? [293.66, 440, 587.33] : [329.63, 493.88, 659.25];
+    chord.forEach((freq, idx) => {
+      const t = now + idx * 0.045;
+      const oscA = this.ctx!.createOscillator();
+      const oscB = this.ctx!.createOscillator();
+      oscA.type = 'sawtooth';
+      oscB.type = 'sawtooth';
+      oscA.frequency.setValueAtTime(freq, t);
+      oscB.frequency.setValueAtTime(freq * 1.007, t);
+
+      const lp = this.ctx!.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(420, t);
+      lp.frequency.exponentialRampToValueAtTime(isBoss ? 2400 : 1850, t + 0.14);
+      lp.frequency.exponentialRampToValueAtTime(680, t + 0.62);
+      lp.Q.value = 1.8;
+
+      const g = this.ctx!.createGain();
+      g.gain.setValueAtTime(0.0008, t);
+      g.gain.linearRampToValueAtTime(isBoss ? 0.072 : 0.052, t + 0.06);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + (isBoss ? 0.72 : 0.56));
+
+      oscA.connect(lp);
+      oscB.connect(lp);
+      lp.connect(g);
+      g.connect(this.masterGain!);
+      oscA.start(t);
+      oscB.start(t);
+      oscA.stop(t + 0.76);
+      oscB.stop(t + 0.76);
+    });
+
+    // Sparkling royal bell cascade
+    const bellNotes = isBoss ? [783.99, 987.77, 1174.66, 1567.98] : [659.25, 880, 1174.66];
+    bellNotes.forEach((freq, idx) => {
+      const t = now + 0.08 + idx * 0.055;
+      const bell = this.ctx!.createOscillator();
+      bell.type = 'triangle';
+      bell.frequency.setValueAtTime(freq, t);
+      const bg = this.ctx!.createGain();
+      bg.gain.setValueAtTime(0.0008, t);
+      bg.gain.linearRampToValueAtTime(isBoss ? 0.13 : 0.095, t + 0.01);
+      bg.gain.exponentialRampToValueAtTime(0.0008, t + 0.58);
+      bell.connect(bg);
+      bg.connect(this.masterGain!);
+      bell.start(t);
+      bell.stop(t + 0.62);
+    });
+  }
+
+  /** Dramatic royal dhol entrance roll when Raja Patang approaches! */
+  public playBossEntrance(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const hits = [0, 0.14, 0.28, 0.42, 0.62];
+    hits.forEach((off, i) => {
+      const t = now + off;
+      const bass = this.ctx!.createOscillator();
+      bass.type = 'sine';
+      bass.frequency.setValueAtTime(i === hits.length - 1 ? 168 : 118 + i * 8, t);
+      bass.frequency.exponentialRampToValueAtTime(46, t + 0.24);
+      const bg = this.ctx!.createGain();
+      bg.gain.setValueAtTime(0.001, t);
+      bg.gain.linearRampToValueAtTime(i === hits.length - 1 ? 0.36 : 0.22, t + 0.008);
+      bg.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+      bass.connect(bg);
+      bg.connect(this.masterGain!);
+      bass.start(t);
+      bass.stop(t + 0.3);
+    });
+    this.playComboFlourish(true);
   }
 
   private playTensionCreak(tensionRatio: number): void {

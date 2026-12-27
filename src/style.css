@@ -817,6 +817,14 @@ body {
   }
 }
 
+.has-touch .touch-kheench-btn {
+  display: flex;
+}
+
+.dhol-btn {
+  color: var(--gold-bright);
+}
+
 /* ---------- Modal Cards (Controls / Pause / Game Over) ---------- */
 
 .modal-card {

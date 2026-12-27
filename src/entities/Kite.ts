@@ -14,7 +14,7 @@ import {
   updateVerletTail,
 } from '../engine/Physics.ts';
 
-export type KiteKind = 'player' | 'drifter' | 'cutter' | 'boss';
+export type KiteKind = 'player' | 'drifter' | 'cutter' | 'boss' | 'raja';
 
 export type KiteState = 'active' | 'cut';
 
@@ -115,6 +115,18 @@ const BOSS_PALETTE: KitePalette = {
   glow: '#fde047',
 };
 
+const RAJA_PALETTE: KitePalette = {
+  name: 'Raja Patang',
+  primary: '#991b1b',   // Imperial crimson
+  secondary: '#f59e0b', // Sovereign gold
+  accent: '#1e1b4b',    // Royal indigo crest
+  trim: '#fef08a',      // Gold foil rim
+  tailA: '#fbbf24',
+  tailB: '#dc2626',
+  outline: '#fef08a',
+  glow: '#f59e0b',
+};
+
 let nextKiteId = 1;
 
 export interface AIControlInput {
@@ -175,6 +187,9 @@ export class Kite {
   /** Cached string tension score bonus for Pench duels. */
   public readonly strengthBonus: number;
   public readonly pointValue: number;
+  /** Successful Pench clashes required to cut this kite (Raja Patang takes 2!). */
+  public hp = 1;
+  public readonly maxHp: number;
 
   constructor(
     kind: KiteKind,
@@ -196,13 +211,26 @@ export class Kite {
       this.strengthBonus = 10;
       this.pointValue = 0;
       this.tailSegLen = 8.5;
+      this.hp = 1;
+      this.maxHp = 1;
+    } else if (kind === 'raja') {
+      this.palette = RAJA_PALETTE;
+      this.size = 54;
+      this.strengthBonus = 26 + Math.min(20, waveLevel * 2);
+      this.pointValue = 600;
+      this.tailSegLen = 11.5;
+      this.spawnProtection = 2.4;
+      this.hp = 2;
+      this.maxHp = 2;
     } else if (kind === 'boss') {
       this.palette = BOSS_PALETTE;
       this.size = 44;
-      this.strengthBonus = 24 + Math.min(18, waveLevel * 2);
+      this.strengthBonus = 22 + Math.min(16, waveLevel * 1.8);
       this.pointValue = 300;
       this.tailSegLen = 10.5;
       this.spawnProtection = 2.0;
+      this.hp = 1;
+      this.maxHp = 1;
     } else if (kind === 'cutter') {
       this.palette = CUTTER_PALETTES[paletteIndex % CUTTER_PALETTES.length];
       this.size = 31;
@@ -210,6 +238,8 @@ export class Kite {
       this.pointValue = 150;
       this.tailSegLen = 8.0;
       this.spawnProtection = 2.1;
+      this.hp = 1;
+      this.maxHp = 1;
     } else {
       this.palette = DRIFTER_PALETTES[paletteIndex % DRIFTER_PALETTES.length];
       this.size = 28;
@@ -217,6 +247,8 @@ export class Kite {
       this.pointValue = 100;
       this.tailSegLen = 7.5;
       this.spawnProtection = 2.2;
+      this.hp = 1;
+      this.maxHp = 1;
     }
 
     this.aiTimer = 1.0 + Math.random() * 1.4;
@@ -225,9 +257,9 @@ export class Kite {
       y: (Math.random() - 0.5) * 90,
     };
 
-    const tailCount = kind === 'boss' ? 14 : 10;
+    const tailCount = kind === 'raja' ? 16 : kind === 'boss' ? 14 : 10;
     this.initTail(this.tailNodes, tailCount, this.tailSegLen);
-    if (kind === 'boss') {
+    if (kind === 'boss' || kind === 'raja') {
       this.initTail(this.tailNodesRight, tailCount, this.tailSegLen);
     }
   }
@@ -492,11 +524,13 @@ export class Kite {
     const baseMaxSpeed =
       (this.kind === 'player'
         ? (this.isKheench ? 455 : 295)
-        : this.kind === 'boss'
-          ? (this.isKheench ? 350 : 215)
-          : this.kind === 'cutter'
-            ? (this.isKheench ? 320 : 195)
-            : (this.isKheench ? 265 : 175)) * speedMult;
+        : this.kind === 'raja'
+          ? (this.isKheench ? 368 : 228)
+          : this.kind === 'boss'
+            ? (this.isKheench ? 350 : 215)
+            : this.kind === 'cutter'
+              ? (this.isKheench ? 320 : 195)
+              : (this.isKheench ? 265 : 175)) * speedMult;
 
     const desiredSpeed = Math.min(baseMaxSpeed, dist * (this.isKheench ? 6.2 : 4.2));
     let desiredVx = dist > 1 ? (dx / dist) * desiredSpeed : 0;
@@ -661,9 +695,10 @@ export class Kite {
       };
     }
 
-    // Cutter & Boss AI: state machine (orbit -> stalk -> windup telegraph -> Kheench strike -> retreat).
-    const aggressionMult = this.kind === 'boss' ? 1.28 : clamp(0.88 + waveLevel * 0.06, 0.88, 1.32);
-    const maxTensionBeforeCool = this.kind === 'boss' ? 78 : 70;
+    // Fighter, Golden Tukkal & Raja Patang AI: orbit -> stalk -> windup telegraph -> Kheench strike -> retreat.
+    const isRoyal = this.kind === 'boss' || this.kind === 'raja';
+    const aggressionMult = this.kind === 'raja' ? 1.38 : this.kind === 'boss' ? 1.28 : clamp(0.88 + waveLevel * 0.06, 0.88, 1.32);
+    const maxTensionBeforeCool = this.kind === 'raja' ? 82 : this.kind === 'boss' ? 78 : 70;
 
     if (this.tension > maxTensionBeforeCool) {
       this.aiPhase = 'retreat';
@@ -676,15 +711,15 @@ export class Kite {
       this.aiTimer = 1.5 + Math.random() * 0.9;
     } else if (this.aiPhase === 'stalk' && this.aiTimer <= 0) {
       this.aiPhase = 'windup';
-      this.aiTimer = this.kind === 'boss' ? 0.52 : 0.65;
+      this.aiTimer = isRoyal ? 0.5 : 0.65;
       this.telegraphTimer = this.aiTimer;
     } else if (this.aiPhase === 'windup' && this.aiTimer <= 0) {
       this.aiPhase = 'strike';
-      this.aiTimer = (this.kind === 'boss' ? 1.35 : 1.05) * aggressionMult;
+      this.aiTimer = (isRoyal ? 1.38 : 1.05) * aggressionMult;
     } else if (this.aiPhase === 'strike' && this.aiTimer <= 0) {
       this.aiPhase = 'retreat';
       this.aiTimer = 1.25 + Math.random() * 0.7;
-      this.aiCooldown = this.kind === 'boss' ? 1.15 : 1.85;
+      this.aiCooldown = this.kind === 'raja' ? 1.0 : this.kind === 'boss' ? 1.15 : 1.85;
     } else if (this.aiPhase === 'retreat' && this.aiTimer <= 0) {
       this.aiPhase = 'orbit';
       this.aiTimer = 0.8 + Math.random() * 0.9;
@@ -720,7 +755,7 @@ export class Kite {
       case 'strike': {
         // Slash cleanly across the player's string or kite path.
         const strikeX = clamp(playerMidX + sideSign * 175, 75, width - 75);
-        const strikeY = clamp(playerMidY + (this.kind === 'boss' ? Math.sin(time * 6) * 45 : 10), skyTop, skyBottom);
+        const strikeY = clamp(playerMidY + (isRoyal ? Math.sin(time * 6) * 45 : 10), skyTop, skyBottom);
         return { targetX: strikeX, targetY: strikeY, wantKheench: true };
       }
       case 'retreat': {

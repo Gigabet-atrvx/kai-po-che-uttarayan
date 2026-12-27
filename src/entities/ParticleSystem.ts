@@ -229,37 +229,38 @@ export class ParticleSystem {
   }
 
   /** Huge celebratory confetti + ribbon streamer + sparkle burst when a kite is cut! */
-  public emitCutCelebration(x: number, y: number, isBoss: boolean): void {
-    const confettiCount = isBoss ? 86 : 52;
+  public emitCutCelebration(x: number, y: number, isBoss: boolean, isRaja = false): void {
+    const confettiCount = isRaja ? 132 : isBoss ? 86 : 52;
     const shapes: Confetti['shape'][] = ['rect', 'diamond', 'ribbon'];
     for (let i = 0; i < confettiCount; i++) {
       const ang = Math.random() * Math.PI * 2;
-      const speed = 95 + Math.random() * (isBoss ? 390 : 295);
+      const speed = 95 + Math.random() * (isRaja ? 460 : isBoss ? 390 : 295);
       const shape = shapes[i % 5 === 0 ? 2 : i % 2];
       this.confetti.push({
         x,
         y,
         vx: Math.cos(ang) * speed,
-        vy: Math.sin(ang) * speed - (80 + Math.random() * 145),
+        vy: Math.sin(ang) * speed - (80 + Math.random() * (isRaja ? 190 : 145)),
         rot: Math.random() * Math.PI * 2,
         rotSpeed: (Math.random() - 0.5) * (shape === 'ribbon' ? 10 : 15),
         w: shape === 'ribbon' ? 13 + Math.random() * 9 : 6 + Math.random() * 6,
         h: shape === 'ribbon' ? 2.6 : 4 + Math.random() * 4,
         life: 0,
-        maxLife: 1.35 + Math.random() * 1.25,
+        maxLife: 1.35 + Math.random() * (isRaja ? 1.75 : 1.25),
         color:
-          isBoss && Math.random() < 0.55
-            ? Math.random() < 0.5
-              ? '#fde047'
-              : '#f59e0b'
+          (isBoss || isRaja) && Math.random() < 0.55
+            ? (Math.random() < 0.5 ? '#fde047' : isRaja ? '#ef4444' : '#f59e0b')
             : CONFETTI_COLORS[Math.floor(Math.random() * CONFETTI_COLORS.length)],
         flipPhase: Math.random() * Math.PI * 2,
         shape,
       });
     }
 
-    this.emitShockwave(x, y, isBoss ? '#fde047' : '#fff8e1', isBoss ? 128 : 88);
-    this.emitClashSparks(x, y, true, isBoss ? 34 : 22, 1.0);
+    this.emitShockwave(x, y, isRaja ? '#fef08a' : isBoss ? '#fde047' : '#fff8e1', isRaja ? 168 : isBoss ? 128 : 88);
+    if (isRaja) {
+      this.emitShockwave(x, y, '#f43f5e', 112);
+    }
+    this.emitClashSparks(x, y, true, isRaja ? 44 : isBoss ? 34 : 22, 1.0);
   }
 
   /** Loose drifting feathers when a kite strikes a bird flock. */
